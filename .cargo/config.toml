@@ -1,0 +1,5 @@
+[alias]
+# These match the CI steps exactly. Use these locally before pushing.
+ci-fmt     = "fmt --check"
+ci-clippy  = ["clippy", "--", "-D", "clippy::all"]
+# Fuzz requires nightly: cargo +nightly fuzz run <target>
