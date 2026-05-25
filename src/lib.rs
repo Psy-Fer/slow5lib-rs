@@ -12,6 +12,7 @@ pub mod reader;
 pub mod record;
 pub mod writer;
 
+pub(crate) mod blow5;
 pub(crate) mod compression;
 
 pub use error::{Result, SlowError};

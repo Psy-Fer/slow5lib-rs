@@ -1,9 +1,10 @@
 use std::fs::File;
-use std::io::BufReader;
+use std::io::{BufReader, Read, Seek};
 use std::path::Path;
 
 use crate::Result;
-use crate::header::Header;
+use crate::error::SlowError;
+use crate::header::{Header, RecordCompression, SignalCompression};
 use crate::record::{RawRecord, Record};
 
 /// Sequential reader for SLOW5 (text) and BLOW5 (binary) files.
@@ -18,7 +19,7 @@ use crate::record::{RawRecord, Record};
 /// // Sequential
 /// for record in reader.records() { let _r = record?; }
 ///
-/// // Parallel decompression with rayon
+/// // Parallel decompression (rayon feature)
 /// // use rayon::prelude::*;
 /// // reader.records_raw().par_bridge().map(|r| r?.decompress()).for_each(|_r| { });
 /// # Ok(()) }
@@ -26,12 +27,41 @@ use crate::record::{RawRecord, Record};
 pub struct Slow5Reader {
     inner: BufReader<File>,
     header: Header,
+    /// Byte offset of the first record, used to rewind if needed.
+    #[allow(dead_code)]
+    start_rec_offset: u64,
 }
 
 impl Slow5Reader {
     /// Open a SLOW5 or BLOW5 file for sequential reading.
-    pub fn open(_path: impl AsRef<Path>) -> Result<Self> {
-        todo!()
+    ///
+    /// The file format is detected from the path extension (`.blow5` or `.slow5`).
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let path = path.as_ref();
+
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+
+        match ext {
+            "blow5" => Self::open_blow5(path),
+            "slow5" => Err(SlowError::InvalidFormat(
+                "SLOW5 text format not yet implemented".into(),
+            )),
+            other => Err(SlowError::InvalidFormat(format!(
+                "unrecognised file extension '.{other}': expected '.blow5' or '.slow5'"
+            ))),
+        }
+    }
+
+    fn open_blow5(path: &Path) -> Result<Self> {
+        let file = File::open(path)?;
+        let mut inner = BufReader::new(file);
+        let header = crate::blow5::parse_header(&mut inner)?;
+        let start_rec_offset = inner.stream_position().map_err(SlowError::Io)?;
+        Ok(Self {
+            inner,
+            header,
+            start_rec_offset,
+        })
     }
 
     pub fn header(&self) -> &Header {
@@ -44,10 +74,8 @@ impl Slow5Reader {
     /// disk. Call `RawRecord::decompress()` to pay the CPU cost. This split
     /// lets callers use `par_bridge()` to decompress in parallel while keeping
     /// reads sequential.
-    pub fn records_raw(&mut self) -> impl Iterator<Item = Result<RawRecord>> + '_ {
-        todo!();
-        #[allow(unreachable_code)]
-        std::iter::empty::<Result<RawRecord>>()
+    pub fn records_raw(&mut self) -> RecordsRaw<'_> {
+        RecordsRaw { reader: self }
     }
 
     /// Iterate over fully decoded records.
@@ -76,4 +104,157 @@ impl Slow5Reader {
             .par_bridge()
             .map(|r| r.and_then(RawRecord::decompress))
     }
+}
+
+/// Iterator over raw (not yet decompressed) BLOW5 records.
+///
+/// Produced by `Slow5Reader::records_raw()`. Only I/O happens in `next()`;
+/// signal decompression is deferred to `RawRecord::decompress()`.
+pub struct RecordsRaw<'a> {
+    reader: &'a mut Slow5Reader,
+}
+
+impl<'a> Iterator for RecordsRaw<'a> {
+    type Item = Result<RawRecord>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        read_next_raw_record(
+            &mut self.reader.inner,
+            self.reader.header.record_compression,
+            self.reader.header.signal_compression,
+        )
+        .transpose()
+    }
+}
+
+/// Read one raw record from `reader`.
+///
+/// Returns `Ok(None)` at the BLOW5 EOF marker, `Ok(Some(...))` for a valid record,
+/// and `Err(...)` on I/O or format errors.
+fn read_next_raw_record<R: Read>(
+    reader: &mut R,
+    record_compression: RecordCompression,
+    signal_compression: SignalCompression,
+) -> Result<Option<RawRecord>> {
+    // Read the 8-byte record_size, but we must handle the 5-byte EOF marker.
+    // Strategy: read 5 bytes first; if they match b"5WOLB" we're done.
+    // Otherwise read 3 more bytes and assemble into u64 le.
+    let mut prefix = [0u8; 5];
+    match reader.read_exact(&mut prefix) {
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+            return Err(SlowError::InvalidFormat(
+                "unexpected EOF before record size or EOF marker".into(),
+            ));
+        }
+        Err(e) => return Err(SlowError::Io(e)),
+        Ok(()) => {}
+    }
+
+    if &prefix == crate::blow5::EOF_MARKER {
+        return Ok(None);
+    }
+
+    let mut suffix = [0u8; 3];
+    reader.read_exact(&mut suffix)?;
+
+    let record_size = u64::from_le_bytes([
+        prefix[0], prefix[1], prefix[2], prefix[3], prefix[4], suffix[0], suffix[1], suffix[2],
+    ]) as usize;
+
+    // Read the compressed record bytes
+    let mut record_bytes = vec![0u8; record_size];
+    reader.read_exact(&mut record_bytes)?;
+
+    // Decompress the record bytes if needed
+    let buf = match record_compression {
+        RecordCompression::None => record_bytes,
+        RecordCompression::Zstd => crate::compression::decompress_record(&record_bytes)?,
+        RecordCompression::Zlib => {
+            return Err(SlowError::InvalidFormat(
+                "zlib record compression not yet implemented".into(),
+            ));
+        }
+    };
+
+    parse_raw_record(&buf, signal_compression).map(Some)
+}
+
+/// Parse the decompressed record buffer into a `RawRecord`.
+pub(crate) fn parse_raw_record(
+    buf: &[u8],
+    signal_compression: SignalCompression,
+) -> Result<RawRecord> {
+    let mut pos = 0;
+
+    macro_rules! read_bytes {
+        ($n:expr) => {{
+            let end = pos + $n;
+            if end > buf.len() {
+                return Err(SlowError::InvalidFormat(format!(
+                    "record buffer too short at offset {pos}: need {}, have {}",
+                    $n,
+                    buf.len() - pos
+                )));
+            }
+            let slice = &buf[pos..end];
+            pos = end;
+            slice
+        }};
+    }
+
+    macro_rules! read_u16 {
+        () => {{
+            let b = read_bytes!(2);
+            u16::from_le_bytes([b[0], b[1]])
+        }};
+    }
+
+    macro_rules! read_u32 {
+        () => {{
+            let b = read_bytes!(4);
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]])
+        }};
+    }
+
+    macro_rules! read_u64 {
+        () => {{
+            let b = read_bytes!(8);
+            u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+        }};
+    }
+
+    macro_rules! read_f64 {
+        () => {{
+            let b = read_bytes!(8);
+            f64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])
+        }};
+    }
+
+    let read_id_len = read_u16!() as usize;
+    let read_id_bytes = read_bytes!(read_id_len);
+    let read_id = std::str::from_utf8(read_id_bytes)
+        .map_err(|e| SlowError::InvalidFormat(format!("read_id is not valid UTF-8: {e}")))?
+        .to_string();
+
+    let read_group = read_u32!();
+    let digitisation = read_f64!();
+    let offset = read_f64!();
+    let range = read_f64!();
+    let sampling_rate = read_f64!();
+    let len_raw_signal = read_u64!();
+
+    let signal_bytes = read_bytes!(len_raw_signal as usize).to_vec();
+    // Remaining bytes are auxiliary fields; ignored until aux field support is added.
+
+    Ok(RawRecord {
+        read_id,
+        read_group,
+        digitisation,
+        offset,
+        range,
+        sampling_rate,
+        len_raw_signal,
+        signal_bytes,
+        signal_compression,
+    })
 }

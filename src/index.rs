@@ -1,4 +1,29 @@
 use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::Path;
+
+use crate::Result;
+use crate::error::SlowError;
+use crate::header::RecordCompression;
+
+/// Binary index file format constants.
+///
+/// Wire layout of the `.blow5.idx` file header:
+///
+/// ```text
+/// Offset  Size  Type      Description
+///      0     9  [u8; 9]   Magic: b"SLOW5IDX\x01"
+///      9     3  [u8; 3]   Version: major, minor, patch
+///  12-63     -  zeros     Padding to offset 64
+///     64+    -  records   Repeated: [read_id_len: u16 le][read_id: N bytes][offset: u64 le][size: u64 le]
+///    end     8  [u8; 8]   EOF marker: b"XDI5WOLS"
+/// ```
+///
+/// `offset` is the byte offset of the record's `record_size` field in the data file.
+/// `size` = 8 + `record_size` (covers the 8-byte length prefix and the compressed data).
+const INDEX_MAGIC: &[u8; 9] = b"SLOW5IDX\x01";
+const INDEX_EOF: &[u8; 8] = b"XDI5WOLS";
+const INDEX_HEADER_SIZE_OFFSET: usize = 64;
 
 /// In-memory index over a `.slow5.idx` or `.blow5.idx` file.
 ///
@@ -6,17 +31,24 @@ use std::collections::HashMap;
 /// data file, enabling random access via `Slow5IndexedReader::get()`.
 #[derive(Debug)]
 pub struct Index {
-    /// read_id -> (byte offset, byte length) in the data file.
     pub(crate) entries: HashMap<String, IndexEntry>,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct IndexEntry {
+    /// Byte offset of the `record_size` field in the data file.
     pub offset: u64,
-    pub length: u64,
+    /// Total byte count: 8 (record_size field) + record_size (compressed data).
+    pub size: u64,
 }
 
 impl Index {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+        }
+    }
+
     pub fn read_ids(&self) -> impl Iterator<Item = &str> {
         self.entries.keys().map(String::as_str)
     }
@@ -31,5 +63,180 @@ impl Index {
 
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+
+    /// Build an index by scanning a BLOW5 file sequentially.
+    ///
+    /// `reader` must be positioned at the first record (after the file header).
+    /// `start_offset` is the corresponding byte offset in the file.
+    pub(crate) fn build_from_reader<R: Read>(
+        reader: &mut R,
+        record_compression: RecordCompression,
+        mut pos: u64,
+    ) -> Result<Self> {
+        let mut index = Self::new();
+
+        loop {
+            let rec_offset = pos;
+
+            // Read first 5 bytes -- might be the start of the EOF marker
+            let mut prefix = [0u8; 5];
+            match reader.read_exact(&mut prefix) {
+                Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+                    return Err(SlowError::InvalidFormat(
+                        "unexpected EOF while building index".into(),
+                    ));
+                }
+                Err(e) => return Err(SlowError::Io(e)),
+                Ok(()) => {}
+            }
+
+            if &prefix == crate::blow5::EOF_MARKER {
+                break;
+            }
+
+            let mut suffix = [0u8; 3];
+            reader.read_exact(&mut suffix)?;
+
+            let record_size = u64::from_le_bytes([
+                prefix[0], prefix[1], prefix[2], prefix[3], prefix[4], suffix[0], suffix[1],
+                suffix[2],
+            ]);
+
+            let total_size = 8 + record_size;
+            pos += total_size;
+
+            let mut record_bytes = vec![0u8; record_size as usize];
+            reader.read_exact(&mut record_bytes)?;
+
+            let buf = match record_compression {
+                RecordCompression::None => record_bytes,
+                RecordCompression::Zstd => crate::compression::decompress_record(&record_bytes)?,
+                RecordCompression::Zlib => {
+                    return Err(SlowError::InvalidFormat(
+                        "zlib record compression not yet implemented".into(),
+                    ));
+                }
+            };
+
+            if buf.len() < 2 {
+                return Err(SlowError::InvalidFormat(
+                    "record too short for read_id_len during index build".into(),
+                ));
+            }
+            let read_id_len = u16::from_le_bytes([buf[0], buf[1]]) as usize;
+            if buf.len() < 2 + read_id_len {
+                return Err(SlowError::InvalidFormat(
+                    "record too short for read_id during index build".into(),
+                ));
+            }
+            let read_id = std::str::from_utf8(&buf[2..2 + read_id_len])
+                .map_err(|e| SlowError::InvalidFormat(format!("read_id not valid UTF-8: {e}")))?
+                .to_string();
+
+            index.entries.insert(
+                read_id,
+                IndexEntry {
+                    offset: rec_offset,
+                    size: total_size,
+                },
+            );
+        }
+
+        Ok(index)
+    }
+
+    /// Read a `.blow5.idx` binary index file.
+    ///
+    /// Fails if the version embedded in the index does not match `expected_version`.
+    pub(crate) fn read_from_path(path: &Path, expected_version: (u8, u8, u8)) -> Result<Self> {
+        let mut file = std::fs::File::open(path)?;
+        let mut buf = Vec::new();
+        file.read_to_end(&mut buf)?;
+
+        if buf.len() < INDEX_MAGIC.len() || &buf[..INDEX_MAGIC.len()] != INDEX_MAGIC.as_slice() {
+            return Err(SlowError::Index("not a valid BLOW5 index file".into()));
+        }
+
+        let ver_start = INDEX_MAGIC.len();
+        if buf.len() < ver_start + 3 {
+            return Err(SlowError::Index("index file too short for version".into()));
+        }
+        let idx_version = (buf[ver_start], buf[ver_start + 1], buf[ver_start + 2]);
+        if idx_version != expected_version {
+            return Err(SlowError::Index(format!(
+                "index version {}.{}.{} does not match file version {}.{}.{}; re-index required",
+                idx_version.0,
+                idx_version.1,
+                idx_version.2,
+                expected_version.0,
+                expected_version.1,
+                expected_version.2,
+            )));
+        }
+
+        let mut pos = INDEX_HEADER_SIZE_OFFSET;
+        let mut index = Self::new();
+
+        loop {
+            if pos >= buf.len() {
+                return Err(SlowError::Index("index missing EOF marker".into()));
+            }
+            if buf.len() - pos >= INDEX_EOF.len()
+                && &buf[pos..pos + INDEX_EOF.len()] == INDEX_EOF.as_slice()
+            {
+                break;
+            }
+            if pos + 2 > buf.len() {
+                return Err(SlowError::Index(
+                    "index truncated before read_id_len".into(),
+                ));
+            }
+            let read_id_len = u16::from_le_bytes([buf[pos], buf[pos + 1]]) as usize;
+            pos += 2;
+
+            if pos + read_id_len > buf.len() {
+                return Err(SlowError::Index("index truncated in read_id".into()));
+            }
+            let read_id = std::str::from_utf8(&buf[pos..pos + read_id_len])
+                .map_err(|e| SlowError::Index(format!("read_id not valid UTF-8 in index: {e}")))?
+                .to_string();
+            pos += read_id_len;
+
+            if pos + 16 > buf.len() {
+                return Err(SlowError::Index("index truncated in offset/size".into()));
+            }
+            let offset = u64::from_le_bytes(buf[pos..pos + 8].try_into().unwrap());
+            let size = u64::from_le_bytes(buf[pos + 8..pos + 16].try_into().unwrap());
+            pos += 16;
+
+            index.entries.insert(read_id, IndexEntry { offset, size });
+        }
+
+        Ok(index)
+    }
+
+    /// Write this index to a `.blow5.idx` binary file.
+    pub(crate) fn write_to_path(&self, path: &Path, version: (u8, u8, u8)) -> Result<()> {
+        let mut file = std::fs::File::create(path)?;
+
+        file.write_all(INDEX_MAGIC)?;
+        file.write_all(&[version.0, version.1, version.2])?;
+
+        let padding_len = INDEX_HEADER_SIZE_OFFSET - INDEX_MAGIC.len() - 3;
+        file.write_all(&vec![0u8; padding_len])?;
+
+        for (read_id, entry) in &self.entries {
+            let id_bytes = read_id.as_bytes();
+            let id_len = id_bytes.len() as u16;
+            file.write_all(&id_len.to_le_bytes())?;
+            file.write_all(id_bytes)?;
+            file.write_all(&entry.offset.to_le_bytes())?;
+            file.write_all(&entry.size.to_le_bytes())?;
+        }
+
+        file.write_all(INDEX_EOF)?;
+
+        Ok(())
     }
 }

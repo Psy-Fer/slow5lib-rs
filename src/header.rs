@@ -1,18 +1,71 @@
 use std::collections::HashMap;
 
-/// File-level header and per-read-group attributes parsed from a SLOW5/BLOW5 file.
+/// File-level header parsed from a SLOW5/BLOW5 file.
 #[derive(Debug, Clone)]
 pub struct Header {
-    /// File version string (e.g. "0.1.0").
-    pub version: String,
+    /// File format version as (major, minor, patch).
+    pub version: (u8, u8, u8),
     /// Number of read groups declared in the header.
     pub num_read_groups: u32,
-    /// Per-read-group attribute maps. Index corresponds to read group id.
+    /// Compression applied to each whole record (BLOW5 only).
+    pub record_compression: RecordCompression,
+    /// Compression applied to the raw signal within each record (BLOW5 only).
+    pub signal_compression: SignalCompression,
+    /// Per-read-group data attributes. Index corresponds to read group id.
     pub read_groups: Vec<ReadGroup>,
 }
 
-/// Key/value attributes for a single read group.
+/// Per-read-group key/value attributes from the header (run_id, experiment_name, etc.).
 #[derive(Debug, Clone, Default)]
 pub struct ReadGroup {
+    /// Attribute values keyed by name. Missing values are stored as `"."`.
     pub attributes: HashMap<String, String>,
+}
+
+/// Compression method applied to the binary record buffer.
+///
+/// Encoded as a single byte in the BLOW5 binary header prefix:
+/// 0 = None, 1 = Zlib, 2 = Zstd.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RecordCompression {
+    #[default]
+    None,
+    Zlib,
+    Zstd,
+}
+
+/// Compression method applied to the raw signal within a record.
+///
+/// Encoded as a single byte in the BLOW5 binary header prefix (version >= 0.2.0):
+/// 0 = None, 1 = SvbZd.
+///
+/// SvbZd is U32Classic StreamVByte with a 4-byte element-count prefix applied to
+/// zigzag-delta encoded i16 samples. Wire-compatible with the Lemire C streamvbyte
+/// library (not the ONT VBZ/SVB16 format).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SignalCompression {
+    #[default]
+    None,
+    SvbZd,
+}
+
+impl RecordCompression {
+    pub(crate) fn from_byte(b: u8) -> Option<Self> {
+        match b {
+            0 => Some(Self::None),
+            1 => Some(Self::Zlib),
+            2 => Some(Self::Zstd),
+            _ => None,
+        }
+    }
+}
+
+impl SignalCompression {
+    pub(crate) fn from_byte(b: u8) -> Option<Self> {
+        match b {
+            0 => Some(Self::None),
+            1 => Some(Self::SvbZd),
+            _ => None,
+        }
+    }
 }

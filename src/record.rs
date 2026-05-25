@@ -1,4 +1,5 @@
 use crate::Result;
+use crate::header::SignalCompression;
 
 /// A record whose signal is still in compressed form.
 ///
@@ -14,19 +15,26 @@ pub struct RawRecord {
     pub offset: f64,
     pub range: f64,
     pub sampling_rate: f64,
-    pub len_raw_signal: u64,
-    /// Compressed signal bytes (zstd block containing SVB16 delta-zigzag data).
+    /// Byte count of `signal_bytes` (equals `signal_bytes.len()`).
+    /// Stored as parsed from the binary record to match the C library's field name.
+    pub(crate) len_raw_signal: u64,
+    /// Raw signal in compressed form. For `SignalCompression::SvbZd`: a 4-byte
+    /// element-count prefix followed by U32Classic-encoded zigzag-delta data.
+    /// For `SignalCompression::None`: little-endian i16 samples packed tightly.
     pub(crate) signal_bytes: Vec<u8>,
+    pub(crate) signal_compression: SignalCompression,
 }
 
 impl RawRecord {
     /// Decompress the raw signal, returning a fully decoded `Record`.
     ///
-    /// Performs zstd block decompression followed by SVB16 delta+zigzag decode
-    /// via the `svb` crate. This is the CPU-bound half of reading a BLOW5 record.
+    /// For SvbZd: reverse zigzag-delta decode on u32 values, then U32Classic
+    /// decode, then truncate to i16. For uncompressed: reinterpret bytes as i16.
+    ///
+    /// This is the CPU-bound half of reading a BLOW5 record.
     pub fn decompress(self) -> Result<Record> {
-        let signal =
-            crate::compression::decompress_signal(&self.signal_bytes, self.len_raw_signal)?;
+        let raw_signal =
+            crate::compression::decompress_signal(&self.signal_bytes, self.signal_compression)?;
         Ok(Record {
             read_id: self.read_id,
             read_group: self.read_group,
@@ -34,7 +42,7 @@ impl RawRecord {
             offset: self.offset,
             range: self.range,
             sampling_rate: self.sampling_rate,
-            raw_signal: signal,
+            raw_signal,
         })
     }
 }
