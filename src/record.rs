@@ -15,12 +15,10 @@ pub struct RawRecord {
     pub offset: f64,
     pub range: f64,
     pub sampling_rate: f64,
-    /// Byte count of `signal_bytes` (equals `signal_bytes.len()`).
-    /// Stored as parsed from the binary record to match the C library's field name.
-    pub(crate) len_raw_signal: u64,
-    /// Raw signal in compressed form. For `SignalCompression::SvbZd`: a 4-byte
-    /// element-count prefix followed by U32Classic-encoded zigzag-delta data.
+    /// Raw signal bytes as read from disk.
     /// For `SignalCompression::None`: little-endian i16 samples packed tightly.
+    /// For `SignalCompression::SvbZd`: a 4-byte element-count prefix followed by
+    /// U32Classic-encoded zigzag-delta data.
     pub(crate) signal_bytes: Vec<u8>,
     pub(crate) signal_compression: SignalCompression,
 }

@@ -43,8 +43,8 @@ fn decompress_signal_none(bytes: &[u8]) -> Result<Vec<i16>> {
 ///
 /// Wire format: `[n: u32 le][U32Classic(zigzag_delta(widen_i16_to_i32(samples)))]`
 ///
-/// The C slow5lib vendored streamvbyte uses the same U32Classic wire layout as
-/// Lemire's reference library, so `svb::u32::U32Classic` decodes it correctly.
+/// The 4-byte element-count prefix is the caller's responsibility (slow5lib convention);
+/// `svb::decode_svbzd_fused` expects the data WITHOUT the prefix and needs `n` separately.
 fn decompress_signal_svb_zd(data: &[u8]) -> Result<Vec<i16>> {
     if data.len() < 4 {
         return Err(SlowError::Decompression(
@@ -54,50 +54,21 @@ fn decompress_signal_svb_zd(data: &[u8]) -> Result<Vec<i16>> {
 
     let n = u32::from_le_bytes(data[..4].try_into().unwrap()) as usize;
 
-    let u32_vals = svb::u32::U32Classic
-        .decode(&data[4..], n)
-        .map_err(|e| SlowError::Decompression(e.to_string()))?;
-
-    // Reverse zigzag-delta: u32 -> i32 delta -> i32 original -> i16
-    let mut signal = Vec::with_capacity(n);
-    let mut prev: i32 = 0;
-    for &encoded in &u32_vals {
-        let delta = zigzag_decode_i32(encoded);
-        let value = prev.wrapping_add(delta);
-        prev = value;
-        signal.push(value as i16);
-    }
-
-    Ok(signal)
+    svb::decode_svbzd_fused(&data[4..], n).map_err(|e| SlowError::Decompression(e.to_string()))
 }
 
 /// Compress signal samples using slow5 SVB-ZD.
+///
+/// Wire format: `[n: u32 le][svb::encode_svbzd(samples)]`
+///
+/// The 4-byte element-count prefix is prepended here to match the slow5lib wire format.
+/// `svb::encode_svbzd` does not include it.
 pub(crate) fn compress_signal_svb_zd(samples: &[i16]) -> Result<Vec<u8>> {
-    let n = samples.len();
+    let n = samples.len() as u32;
+    let svb_bytes = svb::encode_svbzd(samples);
 
-    // Delta encode, then zigzag encode i32 -> u32
-    let mut encoded = Vec::with_capacity(n);
-    let mut prev: i32 = 0;
-    for &s in samples {
-        let value = s as i32;
-        let delta = value.wrapping_sub(prev);
-        prev = value;
-        encoded.push(zigzag_encode_i32(delta));
-    }
-
-    let svb_bytes = svb::u32::U32Classic.encode(&encoded);
-
-    // Prepend 4-byte element count
     let mut out = Vec::with_capacity(4 + svb_bytes.len());
-    out.extend_from_slice(&(n as u32).to_le_bytes());
+    out.extend_from_slice(&n.to_le_bytes());
     out.extend_from_slice(&svb_bytes);
     Ok(out)
-}
-
-fn zigzag_decode_i32(n: u32) -> i32 {
-    ((n >> 1) as i32) ^ -((n & 1) as i32)
-}
-
-fn zigzag_encode_i32(n: i32) -> u32 {
-    ((n << 1) ^ (n >> 31)) as u32
 }

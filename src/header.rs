@@ -58,6 +58,14 @@ impl RecordCompression {
             _ => None,
         }
     }
+
+    pub(crate) fn to_byte(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::Zlib => 1,
+            Self::Zstd => 2,
+        }
+    }
 }
 
 impl SignalCompression {
@@ -66,6 +74,13 @@ impl SignalCompression {
             0 => Some(Self::None),
             1 => Some(Self::SvbZd),
             _ => None,
+        }
+    }
+
+    pub(crate) fn to_byte(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::SvbZd => 1,
         }
     }
 }

@@ -23,7 +23,7 @@ rayon = ["dep:rayon"]
 
 [dependencies]
 thiserror = "2"
-svb = "0.1"
+svb = { path = "../svb" }
 zstd = "0.13"
 rayon = { version = "1", optional = true }
 
