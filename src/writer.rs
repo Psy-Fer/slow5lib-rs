@@ -122,14 +122,14 @@ impl Slow5Writer {
                         (size.to_le_bytes(), record_buf)
                     }
                     RecordCompression::Zstd => {
-                        let compressed = crate::compression::compress_record(&record_buf)?;
+                        let compressed = crate::compression::compress_record_zstd(&record_buf)?;
                         let size = compressed.len() as u64;
                         (size.to_le_bytes(), compressed)
                     }
                     RecordCompression::Zlib => {
-                        return Err(SlowError::InvalidFormat(
-                            "zlib record compression not yet implemented".into(),
-                        ));
+                        let compressed = crate::compression::compress_record_zlib(&record_buf)?;
+                        let size = compressed.len() as u64;
+                        (size.to_le_bytes(), compressed)
                     }
                 };
 

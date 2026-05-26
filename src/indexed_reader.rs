@@ -118,12 +118,8 @@ impl Slow5IndexedReader {
 
         let decompressed = match self.header.record_compression {
             RecordCompression::None => record_bytes.to_vec(),
-            RecordCompression::Zstd => crate::compression::decompress_record(record_bytes)?,
-            RecordCompression::Zlib => {
-                return Err(SlowError::InvalidFormat(
-                    "zlib record compression not yet implemented".into(),
-                ));
-            }
+            RecordCompression::Zstd => crate::compression::decompress_record_zstd(record_bytes)?,
+            RecordCompression::Zlib => crate::compression::decompress_record_zlib(record_bytes)?,
         };
 
         crate::reader::parse_raw_record(

@@ -205,6 +205,41 @@ fn roundtrip_none_none() {
 }
 
 #[test]
+fn roundtrip_zlib_svbzd() {
+    let tmp = "/tmp/slow5lib_roundtrip_zlib.blow5";
+    let signal: Vec<i16> = READ1_FIRST_10.to_vec();
+    let original = make_test_record(READ1_ID, signal.clone());
+
+    let records = roundtrip_write_read(
+        tmp,
+        std::slice::from_ref(&original),
+        RecordCompression::Zlib,
+        SignalCompression::SvbZd,
+    );
+
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].read_id, READ1_ID);
+    assert_eq!(records[0].raw_signal, signal);
+}
+
+#[test]
+fn roundtrip_zlib_none() {
+    let tmp = "/tmp/slow5lib_roundtrip_zlib_none.blow5";
+    let signal: Vec<i16> = READ1_FIRST_10.to_vec();
+    let original = make_test_record(READ1_ID, signal.clone());
+
+    let records = roundtrip_write_read(
+        tmp,
+        std::slice::from_ref(&original),
+        RecordCompression::Zlib,
+        SignalCompression::None,
+    );
+
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].raw_signal, signal);
+}
+
+#[test]
 fn roundtrip_zstd_svbzd_full_read() {
     let tmp = "/tmp/slow5lib_roundtrip_full.blow5";
 

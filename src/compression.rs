@@ -1,3 +1,7 @@
+use flate2::Compression;
+use flate2::read::ZlibDecoder;
+use flate2::write::ZlibEncoder;
+
 use crate::Result;
 use crate::error::SlowError;
 use crate::header::SignalCompression;
@@ -16,13 +20,33 @@ pub(crate) fn decompress_signal(bytes: &[u8], method: SignalCompression) -> Resu
 }
 
 /// Decompress a BLOW5 record buffer using zstd.
-pub(crate) fn decompress_record(bytes: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn decompress_record_zstd(bytes: &[u8]) -> Result<Vec<u8>> {
     zstd::decode_all(bytes).map_err(|e| SlowError::Decompression(e.to_string()))
 }
 
 /// Compress a BLOW5 record buffer using zstd at level 1 (matching the C library default).
-pub(crate) fn compress_record(bytes: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn compress_record_zstd(bytes: &[u8]) -> Result<Vec<u8>> {
     zstd::encode_all(bytes, 1).map_err(|e| SlowError::Decompression(e.to_string()))
+}
+
+/// Decompress a BLOW5 record buffer using zlib.
+pub(crate) fn decompress_record_zlib(bytes: &[u8]) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let mut out = Vec::new();
+    ZlibDecoder::new(bytes)
+        .read_to_end(&mut out)
+        .map_err(|e| SlowError::Decompression(e.to_string()))?;
+    Ok(out)
+}
+
+/// Compress a BLOW5 record buffer using zlib at level 1 (matching C library default).
+pub(crate) fn compress_record_zlib(bytes: &[u8]) -> Result<Vec<u8>> {
+    use std::io::Write;
+    let mut enc = ZlibEncoder::new(Vec::new(), Compression::new(1));
+    enc.write_all(bytes)
+        .map_err(|e| SlowError::Decompression(e.to_string()))?;
+    enc.finish()
+        .map_err(|e| SlowError::Decompression(e.to_string()))
 }
 
 /// Interpret raw bytes as packed little-endian i16 samples.

@@ -212,12 +212,8 @@ fn read_next_raw_record<R: Read>(
     // Decompress the record bytes if needed
     let buf = match record_compression {
         RecordCompression::None => record_bytes,
-        RecordCompression::Zstd => crate::compression::decompress_record(&record_bytes)?,
-        RecordCompression::Zlib => {
-            return Err(SlowError::InvalidFormat(
-                "zlib record compression not yet implemented".into(),
-            ));
-        }
+        RecordCompression::Zstd => crate::compression::decompress_record_zstd(&record_bytes)?,
+        RecordCompression::Zlib => crate::compression::decompress_record_zlib(&record_bytes)?,
     };
 
     parse_raw_record(&buf, signal_compression, aux_meta).map(Some)

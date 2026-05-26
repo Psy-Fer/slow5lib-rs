@@ -111,11 +111,11 @@ impl Index {
 
             let buf = match record_compression {
                 RecordCompression::None => record_bytes,
-                RecordCompression::Zstd => crate::compression::decompress_record(&record_bytes)?,
+                RecordCompression::Zstd => {
+                    crate::compression::decompress_record_zstd(&record_bytes)?
+                }
                 RecordCompression::Zlib => {
-                    return Err(SlowError::InvalidFormat(
-                        "zlib record compression not yet implemented".into(),
-                    ));
+                    crate::compression::decompress_record_zlib(&record_bytes)?
                 }
             };
 
