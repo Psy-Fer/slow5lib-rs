@@ -95,7 +95,7 @@ pub(crate) fn parse_header<R: Read + Seek>(reader: &mut R) -> Result<Header> {
     let text = std::str::from_utf8(&ascii)
         .map_err(|e| SlowError::InvalidFormat(format!("header is not valid UTF-8: {e}")))?;
 
-    let read_groups = parse_ascii_section(text, num_read_groups)?;
+    let (read_groups, aux_meta) = parse_ascii_section(text, num_read_groups)?;
 
     Ok(Header {
         version: (major, minor, patch),
@@ -103,6 +103,7 @@ pub(crate) fn parse_header<R: Read + Seek>(reader: &mut R) -> Result<Header> {
         record_compression,
         signal_compression,
         read_groups,
+        aux_meta,
     })
 }
 
@@ -111,12 +112,16 @@ pub(crate) fn parse_header<R: Read + Seek>(reader: &mut R) -> Result<Header> {
 /// Lines starting with `@` carry per-read-group data attributes:
 ///   `@attr_name\tval_rg0\tval_rg1...\n`
 ///
-/// Lines starting with `#` carry auxiliary field type/name metadata.
-/// These are stored verbatim for future use; primary field parsing does not
-/// require them.
-fn parse_ascii_section(text: &str, num_read_groups: u32) -> Result<Vec<ReadGroup>> {
+/// Lines starting with `#` carry the primary+aux field type and name schema:
+/// the first `#` line is the type line, the second is the column name line.
+fn parse_ascii_section(
+    text: &str,
+    num_read_groups: u32,
+) -> Result<(Vec<ReadGroup>, crate::aux::AuxMeta)> {
     let n = num_read_groups as usize;
     let mut read_groups = vec![ReadGroup::default(); n];
+    let mut type_line: Option<&str> = None;
+    let mut name_line: Option<&str> = None;
 
     for line in text.lines() {
         if let Some(rest) = line.strip_prefix('@') {
@@ -132,10 +137,19 @@ fn parse_ascii_section(text: &str, num_read_groups: u32) -> Result<Vec<ReadGroup
                         .insert(attr.to_string(), value.to_string());
                 }
             }
+        } else if line.starts_with('#') {
+            if type_line.is_none() {
+                type_line = Some(line);
+            } else if name_line.is_none() {
+                name_line = Some(line);
+            }
         }
-        // '#' lines (aux field types and names) are skipped for now.
-        // TODO: parse aux_meta for auxiliary field support.
     }
 
-    Ok(read_groups)
+    let aux_meta = match (type_line, name_line) {
+        (Some(tl), Some(nl)) => crate::aux::parse_aux_meta_from_lines(tl, nl)?,
+        _ => crate::aux::AuxMeta::default(),
+    };
+
+    Ok((read_groups, aux_meta))
 }

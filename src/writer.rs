@@ -24,7 +24,7 @@ const COL_HEADER: &str = "#read_id\tread_group\tdigitisation\toffset\trange\tsam
 /// thread (it owns the file cursor).
 ///
 /// ```no_run
-/// # use slow5lib::{Slow5Writer, header::{Header, RecordCompression, SignalCompression, ReadGroup}};
+/// # use slow5lib::{Slow5Writer, header::{Header, RecordCompression, SignalCompression, ReadGroup}, aux::AuxMeta};
 /// # fn example() -> slow5lib::Result<()> {
 /// let header = Header {
 ///     version: (0, 2, 0),
@@ -32,6 +32,7 @@ const COL_HEADER: &str = "#read_id\tread_group\tdigitisation\toffset\trange\tsam
 ///     record_compression: RecordCompression::Zstd,
 ///     signal_compression: SignalCompression::SvbZd,
 ///     read_groups: vec![ReadGroup::default()],
+///     aux_meta: AuxMeta::default(),
 /// };
 /// let mut writer = Slow5Writer::create("out.blow5", header)?;
 /// // writer.write(&record)?;
@@ -47,9 +48,11 @@ enum WriterState {
         inner: BufWriter<File>,
         record_compression: RecordCompression,
         signal_compression: SignalCompression,
+        aux_meta: crate::aux::AuxMeta,
     },
     Slow5 {
         inner: BufWriter<File>,
+        aux_meta: crate::aux::AuxMeta,
     },
 }
 
@@ -83,6 +86,7 @@ impl Slow5Writer {
                 inner,
                 record_compression: header.record_compression,
                 signal_compression: header.signal_compression,
+                aux_meta: header.aux_meta,
             },
         })
     }
@@ -94,7 +98,10 @@ impl Slow5Writer {
         crate::slow5::write_header(&mut inner, &header)?;
 
         Ok(Self {
-            state: WriterState::Slow5 { inner },
+            state: WriterState::Slow5 {
+                inner,
+                aux_meta: header.aux_meta,
+            },
         })
     }
 
@@ -105,8 +112,9 @@ impl Slow5Writer {
                 inner,
                 record_compression,
                 signal_compression,
+                aux_meta,
             } => {
-                let record_buf = encode_record(record, *signal_compression)?;
+                let record_buf = encode_record(record, *signal_compression, aux_meta)?;
 
                 let (size_bytes, payload) = match record_compression {
                     RecordCompression::None => {
@@ -129,7 +137,9 @@ impl Slow5Writer {
                 inner.write_all(&payload)?;
                 Ok(())
             }
-            WriterState::Slow5 { inner } => crate::slow5::write_record(inner, record),
+            WriterState::Slow5 { inner, aux_meta } => {
+                crate::slow5::write_record(inner, record, aux_meta)
+            }
         }
     }
 
@@ -139,10 +149,11 @@ impl Slow5Writer {
     pub fn finish(self) -> Result<()> {
         match self.state {
             WriterState::Blow5 { mut inner, .. } => {
+                // aux_meta consumed via `..`
                 inner.write_all(crate::blow5::EOF_MARKER)?;
                 inner.flush().map_err(SlowError::Io)
             }
-            WriterState::Slow5 { mut inner } => inner.flush().map_err(SlowError::Io),
+            WriterState::Slow5 { mut inner, .. } => inner.flush().map_err(SlowError::Io),
         }
     }
 }
@@ -209,9 +220,21 @@ fn build_blow5_header(header: &Header) -> Result<Vec<u8>> {
         buf.push(b'\n');
     }
 
-    // Fixed type and column name header lines (no aux fields)
-    buf.extend_from_slice(TYPE_HEADER.as_bytes());
-    buf.extend_from_slice(COL_HEADER.as_bytes());
+    // Type header line: primary fields + aux fields
+    buf.extend_from_slice(TYPE_HEADER.trim_end_matches('\n').as_bytes());
+    for typ in &header.aux_meta.types {
+        buf.push(b'\t');
+        buf.extend_from_slice(crate::aux::aux_type_str(typ).as_bytes());
+    }
+    buf.push(b'\n');
+
+    // Column name header line: primary fields + aux fields
+    buf.extend_from_slice(COL_HEADER.trim_end_matches('\n').as_bytes());
+    for name in &header.aux_meta.names {
+        buf.push(b'\t');
+        buf.extend_from_slice(name.as_bytes());
+    }
+    buf.push(b'\n');
 
     // Patch header_size with the actual ASCII byte count
     let ascii_len = (buf.len() - ascii_start) as u32;
@@ -232,7 +255,11 @@ fn build_blow5_header(header: &Header) -> Result<Vec<u8>> {
 ///
 /// For `SignalCompression::None`: `len_raw_signal` = sample count; signal bytes = i16 LE samples.
 /// For `SignalCompression::SvbZd`: `len_raw_signal` = byte count of SVB-ZD data; signal bytes = compressed.
-fn encode_record(record: &Record, signal_compression: SignalCompression) -> Result<Vec<u8>> {
+fn encode_record(
+    record: &Record,
+    signal_compression: SignalCompression,
+    aux_meta: &crate::aux::AuxMeta,
+) -> Result<Vec<u8>> {
     let read_id_bytes = record.read_id.as_bytes();
     let read_id_len = u16::try_from(read_id_bytes.len()).map_err(|_| {
         SlowError::InvalidFormat(format!(
@@ -267,6 +294,15 @@ fn encode_record(record: &Record, signal_compression: SignalCompression) -> Resu
             buf.extend_from_slice(&byte_count.to_le_bytes());
             buf.extend_from_slice(&compressed);
         }
+    }
+
+    // Auxiliary fields in schema order
+    for (name, typ) in aux_meta.names.iter().zip(aux_meta.types.iter()) {
+        let val = record
+            .aux
+            .get(name)
+            .unwrap_or(&crate::aux::AuxValue::Missing);
+        crate::aux::encode_binary(val, typ, &mut buf);
     }
 
     Ok(buf)

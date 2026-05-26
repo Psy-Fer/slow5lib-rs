@@ -1,3 +1,6 @@
+use std::collections::HashMap;
+
+use slow5lib::aux::{AuxMeta, AuxType, AuxValue};
 use slow5lib::header::{Header, ReadGroup, RecordCompression, SignalCompression};
 use slow5lib::record::Record;
 use slow5lib::{Slow5IndexedReader, Slow5Reader, Slow5Writer};
@@ -134,6 +137,7 @@ fn make_test_record(read_id: &str, signal: Vec<i16>) -> Record {
         range: 383.119049,
         sampling_rate: 5000.0,
         raw_signal: signal,
+        aux: HashMap::new(),
     }
 }
 
@@ -144,6 +148,7 @@ fn roundtrip_header(rec_comp: RecordCompression, sig_comp: SignalCompression) ->
         record_compression: rec_comp,
         signal_compression: sig_comp,
         read_groups: vec![ReadGroup::default()],
+        aux_meta: AuxMeta::default(),
     }
 }
 
@@ -250,6 +255,7 @@ fn roundtrip_slow5_text() {
         record_compression: RecordCompression::None,
         signal_compression: SignalCompression::None,
         read_groups: vec![ReadGroup::default()],
+        aux_meta: AuxMeta::default(),
     };
     let mut writer = Slow5Writer::create(tmp, header).expect("create slow5 writer");
     writer.write(&original).expect("write record");
@@ -286,6 +292,7 @@ fn roundtrip_slow5_text_full_read() {
         record_compression: RecordCompression::None,
         signal_compression: SignalCompression::None,
         read_groups: vec![ReadGroup::default()],
+        aux_meta: AuxMeta::default(),
     };
     let mut writer = Slow5Writer::create(tmp, header).expect("create writer");
     writer.write(&source_record).expect("write record");
@@ -336,4 +343,206 @@ fn roundtrip_multiple_records() {
         assert_eq!(got.read_id, want.read_id);
         assert_eq!(got.raw_signal, want.raw_signal);
     }
+}
+
+// ── Auxiliary field tests ─────────────────────────────────────────────────────
+
+// Ground-truth aux values for read1, extracted via slow5tools from five_reads.slow5.
+// Aux schema (14 fields): channel_number(char*), median_before(double),
+// read_number(int32_t), start_mux(uint8_t), start_time(uint64_t),
+// end_reason(enum{...}), tracked_scaling_shift(float), tracked_scaling_scale(float),
+// predicted_scaling_shift(float), predicted_scaling_scale(float),
+// num_reads_since_mux_change(uint32_t), time_since_mux_change(float),
+// num_minknow_events(uint64_t), open_pore_level(float)
+fn check_read1_aux(r: &slow5lib::record::Record) {
+    assert_eq!(
+        r.aux.get("channel_number"),
+        Some(&AuxValue::String("5".into()))
+    );
+    assert_eq!(r.aux.get("median_before"), Some(&AuxValue::Missing));
+    assert_eq!(r.aux.get("read_number"), Some(&AuxValue::Int32(4215)));
+    assert_eq!(r.aux.get("start_mux"), Some(&AuxValue::UInt8(2)));
+    assert_eq!(r.aux.get("start_time"), Some(&AuxValue::UInt64(15728619)));
+    assert_eq!(r.aux.get("end_reason"), Some(&AuxValue::Enum(4)));
+    assert_eq!(
+        r.aux.get("num_reads_since_mux_change"),
+        Some(&AuxValue::UInt32(61))
+    );
+    assert_eq!(
+        r.aux.get("num_minknow_events"),
+        Some(&AuxValue::UInt64(18915))
+    );
+    assert_eq!(r.aux.get("open_pore_level"), Some(&AuxValue::Missing));
+
+    // Float comparisons with tolerance
+    if let Some(AuxValue::Float(v)) = r.aux.get("tracked_scaling_shift") {
+        assert!(
+            (*v - 103.24131f32).abs() < 1e-3,
+            "tracked_scaling_shift mismatch"
+        );
+    } else {
+        panic!("tracked_scaling_shift missing or wrong type");
+    }
+    if let Some(AuxValue::Float(v)) = r.aux.get("time_since_mux_change") {
+        assert!(
+            (*v - 2979.851807f32).abs() < 0.01,
+            "time_since_mux_change mismatch"
+        );
+    } else {
+        panic!("time_since_mux_change missing or wrong type");
+    }
+}
+
+#[test]
+fn aux_read_slow5_text() {
+    let mut reader = Slow5Reader::open(FIVE_READS_SLOW5).expect("open five_reads.slow5");
+    let record = reader
+        .records()
+        .next()
+        .expect("at least one record")
+        .expect("record ok");
+    check_read1_aux(&record);
+}
+
+#[test]
+fn aux_read_blow5_sequential() {
+    let mut reader = Slow5Reader::open(FIVE_READS_ZSTD).expect("open five_reads.blow5");
+    let record = reader
+        .records()
+        .next()
+        .expect("at least one record")
+        .expect("record ok");
+    check_read1_aux(&record);
+}
+
+#[test]
+fn aux_read_blow5_indexed() {
+    let reader = Slow5IndexedReader::open(FIVE_READS_ZSTD).expect("open indexed");
+    let record = reader.get(READ1_ID).expect("get read1");
+    check_read1_aux(&record);
+}
+
+#[test]
+fn aux_roundtrip_blow5() {
+    let tmp = "/tmp/slow5lib_aux_roundtrip.blow5";
+
+    let mut aux_meta = AuxMeta::default();
+    aux_meta.names = vec![
+        "channel_number".into(),
+        "read_number".into(),
+        "start_mux".into(),
+    ];
+    aux_meta.types = vec![AuxType::String, AuxType::Int32, AuxType::UInt8];
+
+    let header = Header {
+        version: (0, 2, 0),
+        num_read_groups: 1,
+        record_compression: RecordCompression::Zstd,
+        signal_compression: SignalCompression::SvbZd,
+        read_groups: vec![slow5lib::header::ReadGroup::default()],
+        aux_meta: aux_meta.clone(),
+    };
+
+    let mut original = make_test_record(READ1_ID, READ1_FIRST_10.to_vec());
+    original
+        .aux
+        .insert("channel_number".into(), AuxValue::String("42".into()));
+    original
+        .aux
+        .insert("read_number".into(), AuxValue::Int32(999));
+    original.aux.insert("start_mux".into(), AuxValue::UInt8(3));
+
+    let mut writer = Slow5Writer::create(tmp, header).expect("create writer");
+    writer.write(&original).expect("write record");
+    writer.finish().expect("finish");
+
+    let mut reader = Slow5Reader::open(tmp).expect("open roundtrip file");
+    let got = reader
+        .records()
+        .next()
+        .expect("one record")
+        .expect("record ok");
+
+    assert_eq!(
+        got.aux.get("channel_number"),
+        Some(&AuxValue::String("42".into()))
+    );
+    assert_eq!(got.aux.get("read_number"), Some(&AuxValue::Int32(999)));
+    assert_eq!(got.aux.get("start_mux"), Some(&AuxValue::UInt8(3)));
+}
+
+#[test]
+fn aux_roundtrip_slow5_text() {
+    let tmp = "/tmp/slow5lib_aux_roundtrip.slow5";
+
+    let mut aux_meta = AuxMeta::default();
+    aux_meta.names = vec!["channel_number".into(), "read_number".into()];
+    aux_meta.types = vec![AuxType::String, AuxType::Int32];
+
+    let header = Header {
+        version: (0, 2, 0),
+        num_read_groups: 1,
+        record_compression: RecordCompression::None,
+        signal_compression: SignalCompression::None,
+        read_groups: vec![slow5lib::header::ReadGroup::default()],
+        aux_meta: aux_meta.clone(),
+    };
+
+    let mut original = make_test_record(READ1_ID, READ1_FIRST_10.to_vec());
+    original
+        .aux
+        .insert("channel_number".into(), AuxValue::String("7".into()));
+    original
+        .aux
+        .insert("read_number".into(), AuxValue::Int32(42));
+
+    let mut writer = Slow5Writer::create(tmp, header).expect("create writer");
+    writer.write(&original).expect("write record");
+    writer.finish().expect("finish");
+
+    let mut reader = Slow5Reader::open(tmp).expect("open roundtrip slow5");
+    let got = reader
+        .records()
+        .next()
+        .expect("one record")
+        .expect("record ok");
+
+    assert_eq!(
+        got.aux.get("channel_number"),
+        Some(&AuxValue::String("7".into()))
+    );
+    assert_eq!(got.aux.get("read_number"), Some(&AuxValue::Int32(42)));
+}
+
+#[test]
+fn aux_missing_roundtrip_blow5() {
+    let tmp = "/tmp/slow5lib_aux_missing_roundtrip.blow5";
+
+    let mut aux_meta = AuxMeta::default();
+    aux_meta.names = vec!["score".into()];
+    aux_meta.types = vec![AuxType::Float];
+
+    let header = Header {
+        version: (0, 2, 0),
+        num_read_groups: 1,
+        record_compression: RecordCompression::None,
+        signal_compression: SignalCompression::None,
+        read_groups: vec![slow5lib::header::ReadGroup::default()],
+        aux_meta,
+    };
+
+    let original = make_test_record(READ1_ID, vec![100, 200]);
+
+    let mut writer = Slow5Writer::create(tmp, header).expect("create writer");
+    writer.write(&original).expect("write record");
+    writer.finish().expect("finish");
+
+    let mut reader = Slow5Reader::open(tmp).expect("open roundtrip file");
+    let got = reader
+        .records()
+        .next()
+        .expect("one record")
+        .expect("record ok");
+
+    assert_eq!(got.aux.get("score"), Some(&AuxValue::Missing));
 }

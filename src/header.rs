@@ -13,6 +13,9 @@ pub struct Header {
     pub signal_compression: SignalCompression,
     /// Per-read-group data attributes. Index corresponds to read group id.
     pub read_groups: Vec<ReadGroup>,
+    /// Schema for auxiliary fields (ordered name + type pairs).
+    /// Empty when the file has no auxiliary fields.
+    pub aux_meta: crate::aux::AuxMeta,
 }
 
 /// Per-read-group key/value attributes from the header (run_id, experiment_name, etc.).

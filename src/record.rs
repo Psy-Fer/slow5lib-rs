@@ -1,4 +1,7 @@
+use std::collections::HashMap;
+
 use crate::Result;
+use crate::aux::AuxValue;
 use crate::header::SignalCompression;
 
 /// A record whose signal is still in compressed form.
@@ -21,6 +24,8 @@ pub struct RawRecord {
     /// U32Classic-encoded zigzag-delta data.
     pub(crate) signal_bytes: Vec<u8>,
     pub(crate) signal_compression: SignalCompression,
+    /// Auxiliary field values in header schema order.
+    pub aux: HashMap<String, AuxValue>,
 }
 
 impl RawRecord {
@@ -41,6 +46,7 @@ impl RawRecord {
             range: self.range,
             sampling_rate: self.sampling_rate,
             raw_signal,
+            aux: self.aux,
         })
     }
 }
@@ -56,4 +62,6 @@ pub struct Record {
     pub sampling_rate: f64,
     /// Decoded signal samples in ADC units.
     pub raw_signal: Vec<i16>,
+    /// Auxiliary field values keyed by field name.
+    pub aux: HashMap<String, AuxValue>,
 }

@@ -1,8 +1,10 @@
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufReader, Read, Seek};
 use std::path::Path;
 
 use crate::Result;
+use crate::aux::AuxMeta;
 use crate::error::SlowError;
 use crate::header::{Header, RecordCompression, SignalCompression};
 use crate::record::{RawRecord, Record};
@@ -153,9 +155,16 @@ impl<'a> Iterator for RecordsRaw<'a> {
                 record_compression,
                 signal_compression,
                 ..
-            } => read_next_raw_record(inner, *record_compression, *signal_compression).transpose(),
+            } => read_next_raw_record(
+                inner,
+                *record_compression,
+                *signal_compression,
+                &self.reader.header.aux_meta,
+            )
+            .transpose(),
             ReaderState::Slow5 { inner, col_idx } => {
-                crate::slow5::read_next_record(inner, col_idx).transpose()
+                crate::slow5::read_next_record(inner, col_idx, &self.reader.header.aux_meta)
+                    .transpose()
             }
         }
     }
@@ -169,6 +178,7 @@ fn read_next_raw_record<R: Read>(
     reader: &mut R,
     record_compression: RecordCompression,
     signal_compression: SignalCompression,
+    aux_meta: &AuxMeta,
 ) -> Result<Option<RawRecord>> {
     // Read the 8-byte record_size, but we must handle the 5-byte EOF marker.
     // Strategy: read 5 bytes first; if they match b"5WOLB" we're done.
@@ -210,7 +220,7 @@ fn read_next_raw_record<R: Read>(
         }
     };
 
-    parse_raw_record(&buf, signal_compression).map(Some)
+    parse_raw_record(&buf, signal_compression, aux_meta).map(Some)
 }
 
 /// Parse the decompressed record buffer into a `RawRecord`.
@@ -218,6 +228,7 @@ fn read_next_raw_record<R: Read>(
 pub(crate) fn parse_raw_record(
     buf: &[u8],
     signal_compression: SignalCompression,
+    aux_meta: &AuxMeta,
 ) -> Result<RawRecord> {
     let mut pos = 0;
 
@@ -287,7 +298,19 @@ pub(crate) fn parse_raw_record(
         SignalCompression::SvbZd => len_raw_signal as usize,
     };
     let signal_bytes = read_bytes!(signal_byte_count).to_vec();
-    // Remaining bytes are auxiliary fields; ignored until aux field support is added.
+
+    // Parse auxiliary fields from the remaining bytes
+    let aux = if aux_meta.is_empty() {
+        HashMap::new()
+    } else {
+        let mut aux_pos = pos;
+        let mut map = HashMap::with_capacity(aux_meta.len());
+        for (name, typ) in aux_meta.names.iter().zip(aux_meta.types.iter()) {
+            let val = crate::aux::decode_binary(buf, &mut aux_pos, typ)?;
+            map.insert(name.clone(), val);
+        }
+        map
+    };
 
     Ok(RawRecord {
         read_id,
@@ -298,5 +321,6 @@ pub(crate) fn parse_raw_record(
         sampling_rate,
         signal_bytes,
         signal_compression,
+        aux,
     })
 }

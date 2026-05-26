@@ -126,7 +126,12 @@ impl Slow5IndexedReader {
             }
         };
 
-        crate::reader::parse_raw_record(&decompressed, self.header.signal_compression)?.decompress()
+        crate::reader::parse_raw_record(
+            &decompressed,
+            self.header.signal_compression,
+            &self.header.aux_meta,
+        )?
+        .decompress()
     }
 }
 

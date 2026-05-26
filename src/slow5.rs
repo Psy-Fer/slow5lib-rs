@@ -53,6 +53,10 @@ pub(crate) fn parse_header(reader: &mut impl BufRead) -> Result<(Header, Primary
         std::collections::HashMap::new();
     let mut attr_keys_order: Vec<String> = Vec::new();
     let mut col_idx: Option<PrimaryColIndices> = None;
+    // The type line (e.g. "#char*\tuint32_t\t...") precedes the column name line.
+    let mut type_line: Option<String> = None;
+    // The column name line (e.g. "#read_id\t...") -- saved for aux_meta parsing.
+    let mut name_line: Option<String> = None;
 
     let mut line = String::new();
 
@@ -109,15 +113,18 @@ pub(crate) fn parse_header(reader: &mut impl BufRead) -> Result<(Header, Primary
                 }
                 "read_id" => {
                     // Column header line; first col is "read_id" (already stripped '#')
-                    let mut cols = vec!["read_id".to_string()];
+                    let mut col_names = vec!["read_id".to_string()];
                     if let Some(r) = remainder {
-                        cols.extend(r.split('\t').map(str::to_string));
+                        col_names.extend(r.split('\t').map(str::to_string));
                     }
-                    col_idx = Some(find_primary_col_indices(&cols)?);
+                    col_idx = Some(find_primary_col_indices(&col_names)?);
+                    // Save the full line for aux_meta construction after the loop.
+                    name_line = Some(t.to_string());
                     break;
                 }
                 _ => {
-                    // Type line or unrecognised metadata -- skip
+                    // This is the type line that precedes the column name line.
+                    type_line = Some(t.to_string());
                 }
             }
             continue;
@@ -139,12 +146,18 @@ pub(crate) fn parse_header(reader: &mut impl BufRead) -> Result<(Header, Primary
         }
     }
 
+    let aux_meta = match (type_line, name_line) {
+        (Some(tl), Some(nl)) => crate::aux::parse_aux_meta_from_lines(&tl, &nl)?,
+        _ => crate::aux::AuxMeta::default(),
+    };
+
     let header = Header {
         version,
         num_read_groups,
         record_compression: RecordCompression::None,
         signal_compression: SignalCompression::None,
         read_groups,
+        aux_meta,
     };
 
     Ok((header, col_idx))
@@ -173,6 +186,7 @@ fn find_primary_col_indices(cols: &[String]) -> Result<PrimaryColIndices> {
 pub(crate) fn read_next_record(
     reader: &mut impl BufRead,
     col_idx: &PrimaryColIndices,
+    aux_meta: &crate::aux::AuxMeta,
 ) -> Result<Option<RawRecord>> {
     let mut line = String::new();
 
@@ -188,11 +202,15 @@ pub(crate) fn read_next_record(
             continue;
         }
 
-        return parse_record_line(t, col_idx).map(Some);
+        return parse_record_line(t, col_idx, aux_meta).map(Some);
     }
 }
 
-fn parse_record_line(line: &str, col_idx: &PrimaryColIndices) -> Result<RawRecord> {
+fn parse_record_line(
+    line: &str,
+    col_idx: &PrimaryColIndices,
+    aux_meta: &crate::aux::AuxMeta,
+) -> Result<RawRecord> {
     let fields: Vec<&str> = line.split('\t').collect();
 
     let get = |idx: usize, name: &str| -> Result<&str> {
@@ -239,6 +257,31 @@ fn parse_record_line(line: &str, col_idx: &PrimaryColIndices) -> Result<RawRecor
         .flatten()
         .collect();
 
+    // Parse auxiliary fields from the columns following raw_signal.
+    // Aux field column indices start at max(primary_col_indices) + 1, but since
+    // the schema (aux_meta) gives us name and type in order, we look them up by
+    // the column names stored in aux_meta.names (in order), finding each by
+    // searching for the name in the parsed fields vector starting after raw_signal.
+    let aux = if aux_meta.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        // Build a column-name -> index map from the field positions.
+        // We already know the primary indices; aux fields appear after raw_signal.
+        // We find each aux column by searching fields for its name -- but we don't
+        // have the full column name list here, only the data. Instead we rely on
+        // the aux fields appearing in schema order immediately after raw_signal.
+        // The raw_signal column index tells us where the primary fields end.
+        let aux_start_col = col_idx.raw_signal + 1;
+        let mut map = std::collections::HashMap::with_capacity(aux_meta.len());
+        for (i, (name, typ)) in aux_meta.names.iter().zip(aux_meta.types.iter()).enumerate() {
+            let col = aux_start_col + i;
+            let s = fields.get(col).copied().unwrap_or(".");
+            let val = crate::aux::decode_text(s, typ)?;
+            map.insert(name.clone(), val);
+        }
+        map
+    };
+
     Ok(RawRecord {
         read_id,
         read_group,
@@ -248,6 +291,7 @@ fn parse_record_line(line: &str, col_idx: &PrimaryColIndices) -> Result<RawRecor
         sampling_rate,
         signal_bytes,
         signal_compression: SignalCompression::None,
+        aux,
     })
 }
 
@@ -276,13 +320,28 @@ pub(crate) fn write_header(writer: &mut impl Write, header: &Header) -> Result<(
         writeln!(writer)?;
     }
 
-    writer.write_all(TYPE_LINE.as_bytes())?;
-    writer.write_all(COL_LINE.as_bytes())?;
+    // Type and column name lines extended with aux fields
+    write!(writer, "{}", TYPE_LINE.trim_end_matches('\n'))?;
+    for typ in &header.aux_meta.types {
+        write!(writer, "\t{}", crate::aux::aux_type_str(typ))?;
+    }
+    writeln!(writer)?;
+
+    write!(writer, "{}", COL_LINE.trim_end_matches('\n'))?;
+    for name in &header.aux_meta.names {
+        write!(writer, "\t{name}")?;
+    }
+    writeln!(writer)?;
+
     Ok(())
 }
 
 /// Write one record to a SLOW5 text file.
-pub(crate) fn write_record(writer: &mut impl Write, record: &Record) -> Result<()> {
+pub(crate) fn write_record(
+    writer: &mut impl Write,
+    record: &Record,
+    aux_meta: &crate::aux::AuxMeta,
+) -> Result<()> {
     let n = record.raw_signal.len();
     write!(
         writer,
@@ -303,6 +362,17 @@ pub(crate) fn write_record(writer: &mut impl Write, record: &Record) -> Result<(
         }
         write!(writer, "{s}")?;
     }
+
+    // Auxiliary fields in schema order
+    for (name, typ) in aux_meta.names.iter().zip(aux_meta.types.iter()) {
+        let val = record
+            .aux
+            .get(name)
+            .unwrap_or(&crate::aux::AuxValue::Missing);
+        write!(writer, "\t{}", crate::aux::encode_text(val))?;
+        let _ = typ; // type is needed for binary encoding; text uses the value's own Display
+    }
+
     writeln!(writer)?;
     Ok(())
 }

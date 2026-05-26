@@ -12,10 +12,12 @@ pub mod reader;
 pub mod record;
 pub mod writer;
 
+pub mod aux;
 pub(crate) mod blow5;
 pub(crate) mod compression;
 pub(crate) mod slow5;
 
+pub use aux::{AuxMeta, AuxType, AuxValue};
 pub use error::{Result, SlowError};
 pub use header::Header;
 pub use index::Index;
