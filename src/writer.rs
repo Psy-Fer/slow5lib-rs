@@ -14,12 +14,12 @@ const TYPE_HEADER: &str = "#char*\tuint32_t\tdouble\tdouble\tdouble\tdouble\tuin
 /// Primary-field column name header line written into every BLOW5 ASCII section.
 const COL_HEADER: &str = "#read_id\tread_group\tdigitisation\toffset\trange\tsampling_rate\tlen_raw_signal\traw_signal\n";
 
-/// Sequential writer for BLOW5 files.
+/// Sequential writer for SLOW5 and BLOW5 files.
 ///
-/// Records are written in the order they are passed to `write()`. The file
-/// format (BLOW5 only) is detected from the path extension.
+/// Records are written in the order they are passed to `write()`. The format
+/// is detected from the path extension (`.slow5` or `.blow5`).
 ///
-/// For high-throughput writing, compress records in parallel with rayon and
+/// For high-throughput BLOW5 writing, compress records in parallel with rayon and
 /// call `write()` in sorted order -- the writer itself must remain on one
 /// thread (it owns the file cursor).
 ///
@@ -39,26 +39,39 @@ const COL_HEADER: &str = "#read_id\tread_group\tdigitisation\toffset\trange\tsam
 /// # Ok(()) }
 /// ```
 pub struct Slow5Writer {
-    inner: BufWriter<File>,
-    record_compression: RecordCompression,
-    signal_compression: SignalCompression,
+    state: WriterState,
+}
+
+enum WriterState {
+    Blow5 {
+        inner: BufWriter<File>,
+        record_compression: RecordCompression,
+        signal_compression: SignalCompression,
+    },
+    Slow5 {
+        inner: BufWriter<File>,
+    },
 }
 
 impl Slow5Writer {
-    /// Create a new BLOW5 file and write its header.
+    /// Create a new SLOW5 or BLOW5 file and write its header.
     ///
-    /// The format is detected from the path extension; only `.blow5` is supported.
+    /// The format is detected from the path extension (`.slow5` or `.blow5`).
     /// For BLOW5 with signal compression, set `header.version` to at least `(0, 2, 0)`.
     pub fn create(path: impl AsRef<Path>, header: Header) -> Result<Self> {
         let path = path.as_ref();
 
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if ext != "blow5" {
-            return Err(SlowError::InvalidFormat(format!(
-                "unrecognised extension '.{ext}': expected '.blow5'"
-            )));
+        match ext {
+            "blow5" => Self::create_blow5(path, header),
+            "slow5" => Self::create_slow5(path, header),
+            other => Err(SlowError::InvalidFormat(format!(
+                "unrecognised extension '.{other}': expected '.blow5' or '.slow5'"
+            ))),
         }
+    }
 
+    fn create_blow5(path: &Path, header: Header) -> Result<Self> {
         let file = File::create(path)?;
         let mut inner = BufWriter::new(file);
 
@@ -66,44 +79,71 @@ impl Slow5Writer {
         inner.write_all(&header_bytes)?;
 
         Ok(Self {
-            inner,
-            record_compression: header.record_compression,
-            signal_compression: header.signal_compression,
+            state: WriterState::Blow5 {
+                inner,
+                record_compression: header.record_compression,
+                signal_compression: header.signal_compression,
+            },
+        })
+    }
+
+    fn create_slow5(path: &Path, header: Header) -> Result<Self> {
+        let file = File::create(path)?;
+        let mut inner = BufWriter::new(file);
+
+        crate::slow5::write_header(&mut inner, &header)?;
+
+        Ok(Self {
+            state: WriterState::Slow5 { inner },
         })
     }
 
     /// Compress and write a single record.
     pub fn write(&mut self, record: &Record) -> Result<()> {
-        let record_buf = encode_record(record, self.signal_compression)?;
+        match &mut self.state {
+            WriterState::Blow5 {
+                inner,
+                record_compression,
+                signal_compression,
+            } => {
+                let record_buf = encode_record(record, *signal_compression)?;
 
-        let (size_bytes, payload) = match self.record_compression {
-            RecordCompression::None => {
-                let size = record_buf.len() as u64;
-                (size.to_le_bytes(), record_buf)
-            }
-            RecordCompression::Zstd => {
-                let compressed = crate::compression::compress_record(&record_buf)?;
-                let size = compressed.len() as u64;
-                (size.to_le_bytes(), compressed)
-            }
-            RecordCompression::Zlib => {
-                return Err(SlowError::InvalidFormat(
-                    "zlib record compression not yet implemented".into(),
-                ));
-            }
-        };
+                let (size_bytes, payload) = match record_compression {
+                    RecordCompression::None => {
+                        let size = record_buf.len() as u64;
+                        (size.to_le_bytes(), record_buf)
+                    }
+                    RecordCompression::Zstd => {
+                        let compressed = crate::compression::compress_record(&record_buf)?;
+                        let size = compressed.len() as u64;
+                        (size.to_le_bytes(), compressed)
+                    }
+                    RecordCompression::Zlib => {
+                        return Err(SlowError::InvalidFormat(
+                            "zlib record compression not yet implemented".into(),
+                        ));
+                    }
+                };
 
-        self.inner.write_all(&size_bytes)?;
-        self.inner.write_all(&payload)?;
-        Ok(())
+                inner.write_all(&size_bytes)?;
+                inner.write_all(&payload)?;
+                Ok(())
+            }
+            WriterState::Slow5 { inner } => crate::slow5::write_record(inner, record),
+        }
     }
 
-    /// Write the EOF marker and flush the file.
+    /// Write the EOF marker (BLOW5) or flush (SLOW5) and close the file.
     ///
     /// Consumes `self` so the writer cannot be used after finishing.
-    pub fn finish(mut self) -> Result<()> {
-        self.inner.write_all(crate::blow5::EOF_MARKER)?;
-        self.inner.flush().map_err(SlowError::Io)
+    pub fn finish(self) -> Result<()> {
+        match self.state {
+            WriterState::Blow5 { mut inner, .. } => {
+                inner.write_all(crate::blow5::EOF_MARKER)?;
+                inner.flush().map_err(SlowError::Io)
+            }
+            WriterState::Slow5 { mut inner } => inner.flush().map_err(SlowError::Io),
+        }
     }
 }
 

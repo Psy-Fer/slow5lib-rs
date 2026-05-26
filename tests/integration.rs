@@ -4,6 +4,7 @@ use slow5lib::{Slow5IndexedReader, Slow5Reader, Slow5Writer};
 
 const FIVE_READS_ZSTD: &str = "tests/data/five_reads.blow5";
 const FIVE_READS_NONE: &str = "tests/data/five_reads_nocompress.blow5";
+const FIVE_READS_SLOW5: &str = "tests/data/five_reads.slow5";
 
 // Ground-truth values for the first record extracted from the C slow5lib via slow5tools.
 const READ1_ID: &str = "50abece6-9476-46be-a86f-d48cc3fddeb6";
@@ -72,6 +73,26 @@ fn sequential_read_nocompress_count() {
 #[test]
 fn sequential_read_nocompress_first_record() {
     let mut reader = Slow5Reader::open(FIVE_READS_NONE).expect("open five_reads_nocompress.blow5");
+    let record = reader
+        .records()
+        .next()
+        .expect("at least one record")
+        .expect("record ok");
+    check_read1(&record);
+}
+
+// ── SLOW5 text reader tests ───────────────────────────────────────────────────
+
+#[test]
+fn sequential_read_slow5_count() {
+    let mut reader = Slow5Reader::open(FIVE_READS_SLOW5).expect("open five_reads.slow5");
+    let count = reader.records().count();
+    assert_eq!(count, 5);
+}
+
+#[test]
+fn sequential_read_slow5_first_record() {
+    let mut reader = Slow5Reader::open(FIVE_READS_SLOW5).expect("open five_reads.slow5");
     let record = reader
         .records()
         .next()
@@ -214,6 +235,77 @@ fn roundtrip_zstd_svbzd_full_read() {
     assert_eq!(
         roundtripped.raw_signal, source_record.raw_signal,
         "signal mismatch after roundtrip"
+    );
+}
+
+#[test]
+fn roundtrip_slow5_text() {
+    let tmp = "/tmp/slow5lib_roundtrip.slow5";
+    let signal: Vec<i16> = READ1_FIRST_10.to_vec();
+    let original = make_test_record(READ1_ID, signal.clone());
+
+    let header = Header {
+        version: (0, 2, 0),
+        num_read_groups: 1,
+        record_compression: RecordCompression::None,
+        signal_compression: SignalCompression::None,
+        read_groups: vec![ReadGroup::default()],
+    };
+    let mut writer = Slow5Writer::create(tmp, header).expect("create slow5 writer");
+    writer.write(&original).expect("write record");
+    writer.finish().expect("finish slow5 writer");
+
+    let mut reader = Slow5Reader::open(tmp).expect("open slow5 for read");
+    let record = reader
+        .records()
+        .next()
+        .expect("at least one record")
+        .expect("record ok");
+
+    assert_eq!(record.read_id, READ1_ID);
+    assert_eq!(record.raw_signal, signal);
+}
+
+#[test]
+fn roundtrip_slow5_text_full_read() {
+    let tmp = "/tmp/slow5lib_roundtrip_full.slow5";
+
+    let source_record = {
+        let mut reader =
+            Slow5Reader::open(FIVE_READS_SLOW5).expect("open five_reads.slow5 for source");
+        reader
+            .records()
+            .next()
+            .expect("at least one record")
+            .expect("record ok")
+    };
+
+    let header = Header {
+        version: (0, 2, 0),
+        num_read_groups: 1,
+        record_compression: RecordCompression::None,
+        signal_compression: SignalCompression::None,
+        read_groups: vec![ReadGroup::default()],
+    };
+    let mut writer = Slow5Writer::create(tmp, header).expect("create writer");
+    writer.write(&source_record).expect("write record");
+    writer.finish().expect("finish");
+
+    let mut reader = Slow5Reader::open(tmp).expect("open roundtrip file");
+    let roundtripped = reader
+        .records()
+        .next()
+        .expect("one record")
+        .expect("record ok");
+
+    assert_eq!(roundtripped.read_id, source_record.read_id);
+    assert_eq!(
+        roundtripped.raw_signal.len(),
+        source_record.raw_signal.len()
+    );
+    assert_eq!(
+        roundtripped.raw_signal, source_record.raw_signal,
+        "signal mismatch after SLOW5 roundtrip"
     );
 }
 

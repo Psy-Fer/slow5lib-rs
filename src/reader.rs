@@ -25,11 +25,22 @@ use crate::record::{RawRecord, Record};
 /// # Ok(()) }
 /// ```
 pub struct Slow5Reader {
-    inner: BufReader<File>,
     header: Header,
-    /// Byte offset of the first record, used to rewind if needed.
-    #[allow(dead_code)]
-    start_rec_offset: u64,
+    state: ReaderState,
+}
+
+enum ReaderState {
+    Blow5 {
+        inner: BufReader<File>,
+        record_compression: RecordCompression,
+        signal_compression: SignalCompression,
+        #[allow(dead_code)]
+        start_rec_offset: u64,
+    },
+    Slow5 {
+        inner: BufReader<File>,
+        col_idx: crate::slow5::PrimaryColIndices,
+    },
 }
 
 impl Slow5Reader {
@@ -43,9 +54,7 @@ impl Slow5Reader {
 
         match ext {
             "blow5" => Self::open_blow5(path),
-            "slow5" => Err(SlowError::InvalidFormat(
-                "SLOW5 text format not yet implemented".into(),
-            )),
+            "slow5" => Self::open_slow5(path),
             other => Err(SlowError::InvalidFormat(format!(
                 "unrecognised file extension '.{other}': expected '.blow5' or '.slow5'"
             ))),
@@ -57,10 +66,26 @@ impl Slow5Reader {
         let mut inner = BufReader::new(file);
         let header = crate::blow5::parse_header(&mut inner)?;
         let start_rec_offset = inner.stream_position().map_err(SlowError::Io)?;
+        let record_compression = header.record_compression;
+        let signal_compression = header.signal_compression;
         Ok(Self {
-            inner,
             header,
-            start_rec_offset,
+            state: ReaderState::Blow5 {
+                inner,
+                record_compression,
+                signal_compression,
+                start_rec_offset,
+            },
+        })
+    }
+
+    fn open_slow5(path: &Path) -> Result<Self> {
+        let file = File::open(path)?;
+        let mut inner = BufReader::new(file);
+        let (header, col_idx) = crate::slow5::parse_header(&mut inner)?;
+        Ok(Self {
+            header,
+            state: ReaderState::Slow5 { inner, col_idx },
         })
     }
 
@@ -74,6 +99,10 @@ impl Slow5Reader {
     /// disk. Call `RawRecord::decompress()` to pay the CPU cost. This split
     /// lets callers use `par_bridge()` to decompress in parallel while keeping
     /// reads sequential.
+    ///
+    /// For SLOW5 text files, the signal is parsed from text on each call and
+    /// stored as raw bytes; `decompress()` unpacks them with no additional
+    /// decompression work.
     pub fn records_raw(&mut self) -> RecordsRaw<'_> {
         RecordsRaw { reader: self }
     }
@@ -118,12 +147,17 @@ impl<'a> Iterator for RecordsRaw<'a> {
     type Item = Result<RawRecord>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        read_next_raw_record(
-            &mut self.reader.inner,
-            self.reader.header.record_compression,
-            self.reader.header.signal_compression,
-        )
-        .transpose()
+        match &mut self.reader.state {
+            ReaderState::Blow5 {
+                inner,
+                record_compression,
+                signal_compression,
+                ..
+            } => read_next_raw_record(inner, *record_compression, *signal_compression).transpose(),
+            ReaderState::Slow5 { inner, col_idx } => {
+                crate::slow5::read_next_record(inner, col_idx).transpose()
+            }
+        }
     }
 }
 

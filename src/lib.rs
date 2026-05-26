@@ -14,6 +14,7 @@ pub mod writer;
 
 pub(crate) mod blow5;
 pub(crate) mod compression;
+pub(crate) mod slow5;
 
 pub use error::{Result, SlowError};
 pub use header::Header;
