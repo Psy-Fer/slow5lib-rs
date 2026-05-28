@@ -106,7 +106,10 @@ impl Slow5Reader {
     /// stored as raw bytes; `decompress()` unpacks them with no additional
     /// decompression work.
     pub fn records_raw(&mut self) -> RecordsRaw<'_> {
-        RecordsRaw { reader: self }
+        RecordsRaw {
+            reader: self,
+            exhausted: false,
+        }
     }
 
     /// Iterate over fully decoded records.
@@ -143,13 +146,17 @@ impl Slow5Reader {
 /// signal decompression is deferred to `RawRecord::decompress()`.
 pub struct RecordsRaw<'a> {
     reader: &'a mut Slow5Reader,
+    exhausted: bool,
 }
 
 impl<'a> Iterator for RecordsRaw<'a> {
     type Item = Result<RawRecord>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        match &mut self.reader.state {
+        if self.exhausted {
+            return None;
+        }
+        let result = match &mut self.reader.state {
             ReaderState::Blow5 {
                 inner,
                 record_compression,
@@ -160,11 +167,20 @@ impl<'a> Iterator for RecordsRaw<'a> {
                 *record_compression,
                 *signal_compression,
                 &self.reader.header.aux_meta,
-            )
-            .transpose(),
+            ),
             ReaderState::Slow5 { inner, col_idx } => {
                 crate::slow5::read_next_record(inner, col_idx, &self.reader.header.aux_meta)
-                    .transpose()
+            }
+        };
+        match result {
+            Ok(None) => {
+                self.exhausted = true;
+                None
+            }
+            Ok(Some(r)) => Some(Ok(r)),
+            Err(e) => {
+                self.exhausted = true;
+                Some(Err(e))
             }
         }
     }
@@ -201,9 +217,18 @@ fn read_next_raw_record<R: Read>(
     let mut suffix = [0u8; 3];
     reader.read_exact(&mut suffix)?;
 
-    let record_size = u64::from_le_bytes([
+    let record_size_raw = u64::from_le_bytes([
         prefix[0], prefix[1], prefix[2], prefix[3], prefix[4], suffix[0], suffix[1], suffix[2],
-    ]) as usize;
+    ]);
+    // Cap before allocation -- prevents OOM panics on adversarial record_size fields.
+    // 256 MiB is far larger than any real BLOW5 record (longest ONT reads compress to ~10 MiB).
+    const MAX_RECORD_SIZE: u64 = 256 * 1024 * 1024;
+    if record_size_raw > MAX_RECORD_SIZE {
+        return Err(SlowError::InvalidFormat(format!(
+            "record_size {record_size_raw} exceeds {MAX_RECORD_SIZE} byte limit"
+        )));
+    }
+    let record_size = record_size_raw as usize;
 
     // Read the compressed record bytes
     let mut record_bytes = vec![0u8; record_size];
@@ -226,11 +251,13 @@ pub(crate) fn parse_raw_record(
     signal_compression: SignalCompression,
     aux_meta: &AuxMeta,
 ) -> Result<RawRecord> {
-    let mut pos = 0;
+    let mut pos: usize = 0;
 
     macro_rules! read_bytes {
         ($n:expr) => {{
-            let end = pos + $n;
+            let end = pos.checked_add($n).ok_or_else(|| {
+                SlowError::InvalidFormat(format!("record offset overflow at {pos} + {}", $n))
+            })?;
             if end > buf.len() {
                 return Err(SlowError::InvalidFormat(format!(
                     "record buffer too short at offset {pos}: need {}, have {}",

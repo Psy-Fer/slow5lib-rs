@@ -69,6 +69,12 @@ pub(crate) fn parse_header<R: Read + Seek>(reader: &mut R) -> Result<Header> {
     let mut rg = [0u8; 4];
     reader.read_exact(&mut rg)?;
     let num_read_groups = u32::from_le_bytes(rg);
+    const MAX_READ_GROUPS: u32 = 65536;
+    if num_read_groups > MAX_READ_GROUPS {
+        return Err(SlowError::InvalidFormat(format!(
+            "num_read_groups {num_read_groups} exceeds {MAX_READ_GROUPS} limit"
+        )));
+    }
 
     // Signal compression (introduced in version 0.2.0)
     let signal_compression = if (major, minor) >= SIGNAL_PRESS_MIN {
@@ -86,7 +92,15 @@ pub(crate) fn parse_header<R: Read + Seek>(reader: &mut R) -> Result<Header> {
     // ASCII header size
     let mut sz = [0u8; 4];
     reader.read_exact(&mut sz)?;
-    let header_size = u32::from_le_bytes(sz) as usize;
+    let header_size_raw = u32::from_le_bytes(sz);
+    // 1 MiB is generous for BLOW5 header metadata; cap prevents OOM on adversarial inputs.
+    const MAX_HEADER_SIZE: u32 = 1024 * 1024;
+    if header_size_raw > MAX_HEADER_SIZE {
+        return Err(SlowError::InvalidFormat(format!(
+            "ASCII header size {header_size_raw} exceeds {MAX_HEADER_SIZE} byte limit"
+        )));
+    }
+    let header_size = header_size_raw as usize;
 
     // ASCII header text
     let mut ascii = vec![0u8; header_size];

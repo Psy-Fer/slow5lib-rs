@@ -1,0 +1,36 @@
+[package]
+name = "slow5lib-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+svb = { path = "../../svb" }
+
+[dependencies.slow5lib]
+path = ".."
+
+[[bin]]
+name = "blow5_reader"
+path = "fuzz_targets/blow5_reader.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "slow5_reader"
+path = "fuzz_targets/slow5_reader.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "svbzd_decode"
+path = "fuzz_targets/svbzd_decode.rs"
+test = false
+doc = false
+bench = false

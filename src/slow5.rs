@@ -109,7 +109,14 @@ pub(crate) fn parse_header(reader: &mut impl BufRead) -> Result<(Header, Primary
                     version.2 = it.next().and_then(|s| s.parse().ok()).unwrap_or(0);
                 }
                 "num_read_groups" => {
-                    num_read_groups = remainder.and_then(|s| s.parse().ok()).unwrap_or(1);
+                    let parsed = remainder.and_then(|s| s.parse::<u32>().ok()).unwrap_or(1);
+                    const MAX_READ_GROUPS: u32 = 65536;
+                    if parsed > MAX_READ_GROUPS {
+                        return Err(SlowError::InvalidFormat(format!(
+                            "num_read_groups {parsed} exceeds {MAX_READ_GROUPS} limit"
+                        )));
+                    }
+                    num_read_groups = parsed;
                 }
                 "read_id" => {
                     // Column header line; first col is "read_id" (already stripped '#')

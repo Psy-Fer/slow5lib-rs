@@ -19,9 +19,14 @@ pub(crate) fn decompress_signal(bytes: &[u8], method: SignalCompression) -> Resu
     }
 }
 
+/// Maximum decompressed size accepted for a single BLOW5 record.
+/// Prevents decompression bombs from hanging fuzz targets or starving real workloads.
+const MAX_RECORD_DECOMP: usize = 256 * 1024 * 1024;
+
 /// Decompress a BLOW5 record buffer using zstd.
 pub(crate) fn decompress_record_zstd(bytes: &[u8]) -> Result<Vec<u8>> {
-    zstd::decode_all(bytes).map_err(|e| SlowError::Decompression(e.to_string()))
+    zstd::bulk::decompress(bytes, MAX_RECORD_DECOMP)
+        .map_err(|e| SlowError::Decompression(e.to_string()))
 }
 
 /// Compress a BLOW5 record buffer using zstd at level 1 (matching the C library default).
@@ -34,8 +39,14 @@ pub(crate) fn decompress_record_zlib(bytes: &[u8]) -> Result<Vec<u8>> {
     use std::io::Read;
     let mut out = Vec::new();
     ZlibDecoder::new(bytes)
+        .take(MAX_RECORD_DECOMP as u64 + 1)
         .read_to_end(&mut out)
         .map_err(|e| SlowError::Decompression(e.to_string()))?;
+    if out.len() > MAX_RECORD_DECOMP {
+        return Err(SlowError::Decompression(
+            "decompressed record exceeds 256 MiB limit".into(),
+        ));
+    }
     Ok(out)
 }
 
@@ -77,6 +88,15 @@ fn decompress_signal_svb_zd(data: &[u8]) -> Result<Vec<i16>> {
     }
 
     let n = u32::from_le_bytes(data[..4].try_into().unwrap()) as usize;
+    // Cap before allocating the output Vec. The SVB decoder allocates n i16 values (2n bytes);
+    // an adversarial n field could otherwise cause a multi-GB allocation.
+    // 128M samples = 256 MiB of i16 -- far more than any real ONT read.
+    const MAX_SIGNAL_SAMPLES: usize = 128 * 1024 * 1024;
+    if n > MAX_SIGNAL_SAMPLES {
+        return Err(SlowError::Decompression(format!(
+            "signal sample count {n} exceeds {MAX_SIGNAL_SAMPLES} limit"
+        )));
+    }
 
     svb::decode_svbzd_fused(&data[4..], n).map_err(|e| SlowError::Decompression(e.to_string()))
 }
