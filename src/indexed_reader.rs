@@ -7,8 +7,15 @@ use crate::error::SlowError;
 use crate::header::{Header, RecordCompression};
 use crate::index::Index;
 use crate::record::Record;
+use crate::slow5::PrimaryColIndices;
 
-/// Random-access reader for indexed SLOW5/BLOW5 files.
+/// Format-specific state held by `Slow5IndexedReader`.
+enum IndexedReaderState {
+    Blow5,
+    Slow5 { col_idx: PrimaryColIndices },
+}
+
+/// Random-access reader for indexed SLOW5 and BLOW5 files.
 ///
 /// `Send + Sync`: each `get()` call uses `read_at` (pread) which is stateless
 /// and safe to call concurrently from multiple threads. Works naturally with
@@ -17,16 +24,21 @@ use crate::record::Record;
 /// ```no_run
 /// # use slow5lib::Slow5IndexedReader;
 /// # fn example() -> slow5lib::Result<()> {
+/// // BLOW5 indexed access
 /// let reader = Slow5IndexedReader::open("reads.blow5")?;
+/// let rec = reader.get("50abece6-9476-46be-a86f-d48cc3fddeb6")?;
+/// println!("{} samples", rec.raw_signal.len());
+///
+/// // SLOW5 text indexed access (same API)
+/// let reader = Slow5IndexedReader::open("reads.slow5")?;
 /// let ids: Vec<&str> = reader.read_ids().collect();
-/// // use rayon::prelude::*;
-/// // let records: Vec<_> = ids.par_iter().map(|id| reader.get(id)).collect();
 /// # Ok(()) }
 /// ```
 pub struct Slow5IndexedReader {
     file: File,
     index: Index,
     header: Header,
+    state: IndexedReaderState,
 }
 
 // Safety: File is Send; read_at (pread) does not mutate shared file-descriptor state.
@@ -35,8 +47,9 @@ pub struct Slow5IndexedReader {
 unsafe impl Sync for Slow5IndexedReader {}
 
 impl Slow5IndexedReader {
-    /// Open a BLOW5 file and load (or build) its sidecar index.
+    /// Open a SLOW5 or BLOW5 file and load (or build) its sidecar index.
     ///
+    /// Detects the format from the path extension (`.slow5` or `.blow5`).
     /// Looks for `<path>.idx` next to the data file. If not found, scans the
     /// file sequentially to build the index, then writes it to disk so future
     /// opens are fast. Index write failures are non-fatal (a warning is printed
@@ -52,39 +65,34 @@ impl Slow5IndexedReader {
     /// // On subsequent opens, loads the cached index from disk.
     /// let reader = Slow5IndexedReader::open("reads.blow5")?;
     /// println!("{} reads available", reader.read_ids().count());
+    ///
+    /// let reader = Slow5IndexedReader::open("reads.slow5")?;
+    /// println!("{} reads available", reader.read_ids().count());
     /// # Ok(()) }
     /// ```
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
-
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if ext != "blow5" {
-            return Err(SlowError::InvalidFormat(format!(
-                "unrecognised extension '.{ext}': expected '.blow5'"
-            )));
+        match ext {
+            "blow5" => Self::open_blow5(path),
+            "slow5" => Self::open_slow5(path),
+            other => Err(SlowError::InvalidFormat(format!(
+                "unrecognised extension '.{other}': expected '.blow5' or '.slow5'"
+            ))),
         }
+    }
 
-        // Parse file header
+    fn open_blow5(path: &Path) -> Result<Self> {
         let mut buf_reader = BufReader::new(File::open(path)?);
         let header = crate::blow5::parse_header(&mut buf_reader)?;
         let start_rec_offset = buf_reader.stream_position().map_err(SlowError::Io)?;
-
-        // Recover the File from the BufReader (discards the read-ahead buffer)
         let mut file = buf_reader.into_inner();
 
-        // Index sidecar: "reads.blow5" -> "reads.blow5.idx"
-        let idx_path = {
-            let name = path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .ok_or_else(|| SlowError::InvalidFormat("path has no file name".into()))?;
-            path.with_file_name(format!("{name}.idx"))
-        };
+        let idx_path = sidecar_idx_path(path)?;
 
         let index = if idx_path.exists() {
             Index::read_from_path(&idx_path, header.version)?
         } else {
-            // Build index by scanning the file from the first record
             file.seek(SeekFrom::Start(start_rec_offset))
                 .map_err(SlowError::Io)?;
             let index =
@@ -99,6 +107,38 @@ impl Slow5IndexedReader {
             file,
             index,
             header,
+            state: IndexedReaderState::Blow5,
+        })
+    }
+
+    fn open_slow5(path: &Path) -> Result<Self> {
+        let mut buf_reader = BufReader::new(File::open(path)?);
+        let (header, col_idx) = crate::slow5::parse_header(&mut buf_reader)?;
+        let start_rec_offset = buf_reader.stream_position().map_err(SlowError::Io)?;
+        let mut file = buf_reader.into_inner();
+
+        let idx_path = sidecar_idx_path(path)?;
+
+        let index = if idx_path.exists() {
+            Index::read_from_path(&idx_path, header.version)?
+        } else {
+            file.seek(SeekFrom::Start(start_rec_offset))
+                .map_err(SlowError::Io)?;
+            let index = {
+                let mut scan = BufReader::new(&mut file);
+                Index::build_from_slow5_reader(&mut scan, start_rec_offset)?
+            };
+            if let Err(e) = index.write_to_path(&idx_path, header.version) {
+                eprintln!("slow5lib: warning: failed to write index to {idx_path:?}: {e}");
+            }
+            index
+        };
+
+        Ok(Self {
+            file,
+            index,
+            header,
+            state: IndexedReaderState::Slow5 { col_idx },
         })
     }
 
@@ -158,27 +198,59 @@ impl Slow5IndexedReader {
             .get(read_id)
             .ok_or_else(|| SlowError::NotFound(read_id.to_string()))?;
 
-        // entry.offset -> start of [record_size: u64 le]
-        // entry.size   -> 8 + record_size
-        let mut buf = vec![0u8; entry.size as usize];
-        read_exact_at(&self.file, &mut buf, entry.offset)?;
+        match &self.state {
+            IndexedReaderState::Blow5 => {
+                // entry.offset -> start of [record_size: u64 le]
+                // entry.size   -> 8 + record_size
+                let mut buf = vec![0u8; entry.size as usize];
+                read_exact_at(&self.file, &mut buf, entry.offset)?;
 
-        // First 8 bytes are the record_size field; rest is the compressed record
-        let record_bytes = &buf[8..];
+                let record_bytes = &buf[8..];
+                let decompressed = match self.header.record_compression {
+                    RecordCompression::None => record_bytes.to_vec(),
+                    RecordCompression::Zstd => {
+                        crate::compression::decompress_record_zstd(record_bytes)?
+                    }
+                    RecordCompression::Zlib => {
+                        crate::compression::decompress_record_zlib(record_bytes)?
+                    }
+                };
 
-        let decompressed = match self.header.record_compression {
-            RecordCompression::None => record_bytes.to_vec(),
-            RecordCompression::Zstd => crate::compression::decompress_record_zstd(record_bytes)?,
-            RecordCompression::Zlib => crate::compression::decompress_record_zlib(record_bytes)?,
-        };
+                crate::reader::parse_raw_record(
+                    &decompressed,
+                    self.header.signal_compression,
+                    &self.header.aux_meta,
+                )?
+                .decompress()
+            }
 
-        crate::reader::parse_raw_record(
-            &decompressed,
-            self.header.signal_compression,
-            &self.header.aux_meta,
-        )?
-        .decompress()
+            IndexedReaderState::Slow5 { col_idx } => {
+                // entry.offset -> first byte of the text line
+                // entry.size   -> byte count of the line including the trailing '\n'
+                let mut buf = vec![0u8; entry.size as usize];
+                read_exact_at(&self.file, &mut buf, entry.offset)?;
+
+                let line = std::str::from_utf8(&buf).map_err(|e| {
+                    SlowError::InvalidFormat(format!("SLOW5 line is not valid UTF-8: {e}"))
+                })?;
+                crate::slow5::parse_record_line(
+                    line.trim_end(),
+                    col_idx,
+                    &self.header.aux_meta,
+                )?
+                .decompress()
+            }
+        }
     }
+}
+
+/// Build the sidecar index path: `reads.blow5` -> `reads.blow5.idx`.
+fn sidecar_idx_path(path: &Path) -> Result<std::path::PathBuf> {
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| SlowError::InvalidFormat("path has no file name".into()))?;
+    Ok(path.with_file_name(format!("{name}.idx")))
 }
 
 /// Read exactly `buf.len()` bytes from `file` starting at `offset`, without

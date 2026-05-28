@@ -213,7 +213,7 @@ pub(crate) fn read_next_record(
     }
 }
 
-fn parse_record_line(
+pub(crate) fn parse_record_line(
     line: &str,
     col_idx: &PrimaryColIndices,
     aux_meta: &crate::aux::AuxMeta,

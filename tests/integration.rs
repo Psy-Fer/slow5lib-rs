@@ -126,6 +126,35 @@ fn indexed_read_zstd_svbzd_id_count() {
     assert_eq!(reader.read_ids().count(), 5);
 }
 
+// ── Indexed reader tests (SLOW5 text) ─────────────────────────────────────────
+
+#[test]
+fn indexed_read_slow5_get() {
+    let reader = Slow5IndexedReader::open(FIVE_READS_SLOW5).expect("open indexed slow5");
+    let record = reader.get(READ1_ID).expect("get read1 from slow5");
+    check_read1(&record);
+}
+
+#[test]
+fn indexed_read_slow5_not_found() {
+    let reader = Slow5IndexedReader::open(FIVE_READS_SLOW5).expect("open indexed slow5");
+    let result = reader.get("does-not-exist-id");
+    assert!(result.is_err());
+}
+
+#[test]
+fn indexed_read_slow5_id_count() {
+    let reader = Slow5IndexedReader::open(FIVE_READS_SLOW5).expect("open indexed slow5");
+    assert_eq!(reader.read_ids().count(), 5);
+}
+
+#[test]
+fn indexed_read_slow5_aux() {
+    let reader = Slow5IndexedReader::open(FIVE_READS_SLOW5).expect("open indexed slow5");
+    let record = reader.get(READ1_ID).expect("get read1");
+    check_read1_aux(&record);
+}
+
 // ── Round-trip tests ──────────────────────────────────────────────────────────
 
 fn make_test_record(read_id: &str, signal: Vec<i16>) -> Record {

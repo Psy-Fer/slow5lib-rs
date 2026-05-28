@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::io::{Read, Write};
+use std::io::{BufRead, Read, Write};
 use std::path::Path;
 
 use crate::Result;
@@ -180,6 +180,56 @@ impl Index {
                 IndexEntry {
                     offset: rec_offset,
                     size: total_size,
+                },
+            );
+        }
+
+        Ok(index)
+    }
+
+    /// Build an index by scanning a SLOW5 text file sequentially.
+    ///
+    /// `reader` must be positioned at the first data line (after the file header).
+    /// `start_offset` is the corresponding byte offset in the file.
+    ///
+    /// Each data line's byte range is stored as `IndexEntry { offset: line_start, size: line_len }`.
+    /// The stored `size` includes the terminating `\n` exactly as `read_line` returns it.
+    pub(crate) fn build_from_slow5_reader<R: BufRead>(
+        reader: &mut R,
+        mut pos: u64,
+    ) -> Result<Self> {
+        let mut index = Self::new();
+        let mut line = String::new();
+
+        loop {
+            line.clear();
+            let n = reader.read_line(&mut line).map_err(SlowError::Io)?;
+            if n == 0 {
+                break;
+            }
+
+            let line_start = pos;
+            let line_len = n as u64;
+            pos += line_len;
+
+            let t = line.trim_end();
+            if t.is_empty() || t.starts_with('#') || t.starts_with('@') {
+                continue;
+            }
+
+            let read_id = t
+                .split('\t')
+                .next()
+                .ok_or_else(|| {
+                    SlowError::InvalidFormat("empty data line in SLOW5 file".into())
+                })?
+                .to_string();
+
+            index.entries.insert(
+                read_id,
+                IndexEntry {
+                    offset: line_start,
+                    size: line_len,
                 },
             );
         }
