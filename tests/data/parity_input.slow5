@@ -1,0 +1,6 @@
+#slow5_version	0.2.0
+#num_read_groups	1
+#char*	uint32_t	double	double	double	double	uint64_t	int16_t*
+#read_id	read_group	digitisation	offset	range	sampling_rate	len_raw_signal	raw_signal
+50abece6-9476-46be-a86f-d48cc3fddeb6	0	2048	-224	1	5000	10	761,791,772,790,761,771,807,764,784,786
+read-000000000000002	0	512	0	4	4000	5	100,-200,300,-400,500
