@@ -1,8 +1,118 @@
-//! `slow5lib` -- read and write SLOW5/BLOW5 nanopore sequencing files.
+//! Read and write **SLOW5** (text) and **BLOW5** (binary) files containing Oxford
+//! Nanopore Technologies sequencing signal data.
 //!
 //! This is an independent Rust re-implementation of
 //! [hasindu2008/slow5lib](https://github.com/hasindu2008/slow5lib),
-//! wire-compatible with the C version.
+//! wire-compatible with the C version. The C implementation is the reference
+//! specification; this crate is designed to produce and consume byte-identical
+//! files.
+//!
+//! # Quick start
+//!
+//! ## Reading records sequentially
+//!
+//! ```no_run
+//! use slow5lib::{Slow5Reader, Result};
+//!
+//! fn main() -> Result<()> {
+//!     let mut reader = Slow5Reader::open("reads.blow5")?;
+//!     for record in reader.records() {
+//!         let r = record?;
+//!         println!("{}: {} samples", r.read_id, r.raw_signal.len());
+//!     }
+//!     Ok(())
+//! }
+//! ```
+//!
+//! ## Random access by read id
+//!
+//! ```no_run
+//! use slow5lib::{Slow5IndexedReader, Result};
+//!
+//! fn main() -> Result<()> {
+//!     // Builds the index on first open; loads it on subsequent opens.
+//!     let reader = Slow5IndexedReader::open("reads.blow5")?;
+//!     let rec = reader.get("50abece6-9476-46be-a86f-d48cc3fddeb6")?;
+//!     println!("{} samples", rec.raw_signal.len());
+//!     Ok(())
+//! }
+//! ```
+//!
+//! ## Writing a BLOW5 file
+//!
+//! ```no_run
+//! use slow5lib::{Slow5Writer, record::Record, Result};
+//! use slow5lib::header::{Header, RecordCompression, SignalCompression, ReadGroup};
+//! use slow5lib::aux::AuxMeta;
+//! use std::collections::HashMap;
+//!
+//! fn main() -> Result<()> {
+//!     let header = Header {
+//!         version: (0, 2, 0),
+//!         num_read_groups: 1,
+//!         record_compression: RecordCompression::Zstd,
+//!         signal_compression: SignalCompression::SvbZd,
+//!         read_groups: vec![ReadGroup::default()],
+//!         aux_meta: AuxMeta::default(),
+//!     };
+//!     let mut writer = Slow5Writer::create("out.blow5", header)?;
+//!     let record = Record {
+//!         read_id: "my-read-001".to_string(),
+//!         read_group: 0,
+//!         digitisation: 2048.0,
+//!         offset: -224.0,
+//!         range: 1463.0,
+//!         sampling_rate: 4000.0,
+//!         raw_signal: vec![512i16, 515, 510, 518, 511],
+//!         aux: HashMap::new(),
+//!     };
+//!     writer.write(&record)?;
+//!     writer.finish()
+//! }
+//! ```
+//!
+//! ## Parallel decompression
+//!
+//! Disk I/O stays on one thread while decompression fans out across the rayon pool.
+//! Requires `features = ["rayon"]` in your `Cargo.toml`.
+//!
+//! ```ignore
+//! use slow5lib::{Slow5Reader, Result};
+//! use rayon::prelude::*;
+//!
+//! fn main() -> Result<()> {
+//!     let mut reader = Slow5Reader::open("reads.blow5")?;
+//!     reader.records_raw()
+//!         .par_bridge()
+//!         .map(|r| r?.decompress())
+//!         .for_each(|rec| {
+//!             let r = rec.unwrap();
+//!             println!("{}: {} samples", r.read_id, r.raw_signal.len());
+//!         });
+//!     Ok(())
+//! }
+//! ```
+//!
+//! Or use the convenience wrapper:
+//!
+//! ```ignore
+//! # use slow5lib::{Slow5Reader, Result};
+//! # fn main() -> Result<()> {
+//! # let mut reader = Slow5Reader::open("reads.blow5")?;
+//! reader.par_records().for_each(|rec| { /* ... */ });
+//! # Ok(()) }
+//! ```
+//!
+//! # Main types
+//!
+//! | Type | Purpose |
+//! |------|---------|
+//! | [`Slow5Reader`] | Sequential reading (SLOW5 and BLOW5) |
+//! | [`Slow5IndexedReader`] | Random access by read id (BLOW5) |
+//! | [`Slow5Writer`] | Write SLOW5 or BLOW5 files |
+//! | [`Record`] | Fully decoded record with raw signal |
+//! | [`RawRecord`] | Compressed record bytes; call `decompress()` to get a `Record` |
+//! | [`Header`] | File-level metadata and compression settings |
 
 pub mod error;
 pub mod header;

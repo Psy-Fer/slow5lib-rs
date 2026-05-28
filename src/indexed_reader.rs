@@ -41,6 +41,19 @@ impl Slow5IndexedReader {
     /// file sequentially to build the index, then writes it to disk so future
     /// opens are fast. Index write failures are non-fatal (a warning is printed
     /// to stderr).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use slow5lib::Slow5IndexedReader;
+    ///
+    /// # fn example() -> slow5lib::Result<()> {
+    /// // On first open, builds and caches the index sidecar.
+    /// // On subsequent opens, loads the cached index from disk.
+    /// let reader = Slow5IndexedReader::open("reads.blow5")?;
+    /// println!("{} reads available", reader.read_ids().count());
+    /// # Ok(()) }
+    /// ```
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
 
@@ -89,11 +102,36 @@ impl Slow5IndexedReader {
         })
     }
 
+    /// Returns the parsed file header.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use slow5lib::Slow5IndexedReader;
+    ///
+    /// # fn example() -> slow5lib::Result<()> {
+    /// let reader = Slow5IndexedReader::open("reads.blow5")?;
+    /// let h = reader.header();
+    /// println!("version {}.{}.{}", h.version.0, h.version.1, h.version.2);
+    /// # Ok(()) }
+    /// ```
     pub fn header(&self) -> &Header {
         &self.header
     }
 
-    /// Iterate over all read ids present in the index.
+    /// Iterator over all read ids present in the index.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use slow5lib::Slow5IndexedReader;
+    ///
+    /// # fn example() -> slow5lib::Result<()> {
+    /// let reader = Slow5IndexedReader::open("reads.blow5")?;
+    /// let ids: Vec<&str> = reader.read_ids().collect();
+    /// println!("{} reads", ids.len());
+    /// # Ok(()) }
+    /// ```
     pub fn read_ids(&self) -> impl Iterator<Item = &str> {
         self.index.read_ids()
     }
@@ -102,6 +140,18 @@ impl Slow5IndexedReader {
     ///
     /// Uses `read_at` (pread) internally -- no file cursor is modified.
     /// Safe to call concurrently from multiple threads.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use slow5lib::Slow5IndexedReader;
+    ///
+    /// # fn example() -> slow5lib::Result<()> {
+    /// let reader = Slow5IndexedReader::open("reads.blow5")?;
+    /// let rec = reader.get("50abece6-9476-46be-a86f-d48cc3fddeb6")?;
+    /// println!("{} samples", rec.raw_signal.len());
+    /// # Ok(()) }
+    /// ```
     pub fn get(&self, read_id: &str) -> Result<Record> {
         let entry = self
             .index

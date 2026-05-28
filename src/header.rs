@@ -1,6 +1,24 @@
 use std::collections::HashMap;
 
 /// File-level header parsed from a SLOW5/BLOW5 file.
+///
+/// # Examples
+///
+/// ```
+/// use slow5lib::header::{Header, RecordCompression, SignalCompression, ReadGroup};
+/// use slow5lib::aux::AuxMeta;
+///
+/// let header = Header {
+///     version: (0, 2, 0),
+///     num_read_groups: 1,
+///     record_compression: RecordCompression::Zstd,
+///     signal_compression: SignalCompression::SvbZd,
+///     read_groups: vec![ReadGroup::default()],
+///     aux_meta: AuxMeta::default(),
+/// };
+/// assert_eq!(header.version, (0, 2, 0));
+/// assert_eq!(header.num_read_groups, 1);
+/// ```
 #[derive(Debug, Clone)]
 pub struct Header {
     /// File format version as (major, minor, patch).
@@ -19,6 +37,16 @@ pub struct Header {
 }
 
 /// Per-read-group key/value attributes from the header (run_id, experiment_name, etc.).
+///
+/// # Examples
+///
+/// ```
+/// use slow5lib::header::ReadGroup;
+///
+/// let mut rg = ReadGroup::default();
+/// rg.attributes.insert("run_id".to_string(), "abc123".to_string());
+/// assert_eq!(rg.attributes["run_id"], "abc123");
+/// ```
 #[derive(Debug, Clone, Default)]
 pub struct ReadGroup {
     /// Attribute values keyed by name. Missing values are stored as `"."`.
@@ -29,6 +57,19 @@ pub struct ReadGroup {
 ///
 /// Encoded as a single byte in the BLOW5 binary header prefix:
 /// 0 = None, 1 = Zlib, 2 = Zstd.
+///
+/// # Examples
+///
+/// ```
+/// use slow5lib::header::RecordCompression;
+///
+/// let comp = RecordCompression::Zstd;
+/// match comp {
+///     RecordCompression::None => println!("uncompressed"),
+///     RecordCompression::Zlib => println!("zlib"),
+///     RecordCompression::Zstd => println!("zstd"),
+/// }
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum RecordCompression {
     #[default]
@@ -45,6 +86,18 @@ pub enum RecordCompression {
 /// SvbZd is U32Classic StreamVByte with a 4-byte element-count prefix applied to
 /// zigzag-delta encoded i16 samples. Wire-compatible with the Lemire C streamvbyte
 /// library (not the ONT VBZ/SVB16 format).
+///
+/// # Examples
+///
+/// ```
+/// use slow5lib::header::SignalCompression;
+///
+/// let comp = SignalCompression::SvbZd;
+/// match comp {
+///     SignalCompression::None => println!("uncompressed"),
+///     SignalCompression::SvbZd => println!("SVB-ZD"),
+/// }
+/// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SignalCompression {
     #[default]

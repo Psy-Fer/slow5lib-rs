@@ -28,7 +28,8 @@ const INDEX_HEADER_SIZE_OFFSET: usize = 64;
 /// In-memory index over a `.slow5.idx` or `.blow5.idx` file.
 ///
 /// Maps each `read_id` to the byte offset and length of its record in the
-/// data file, enabling random access via `Slow5IndexedReader::get()`.
+/// data file, enabling random access via [`Slow5IndexedReader::get()`](crate::Slow5IndexedReader::get).
+/// The index is loaded or built automatically by `Slow5IndexedReader::open()`.
 #[derive(Debug)]
 pub struct Index {
     pub(crate) entries: HashMap<String, IndexEntry>,
@@ -49,6 +50,22 @@ impl Index {
         }
     }
 
+    /// Iterator over all read ids in the index.
+    ///
+    /// Iteration order is not defined (backed by a `HashMap`).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use slow5lib::Slow5IndexedReader;
+    ///
+    /// # fn example() -> slow5lib::Result<()> {
+    /// let reader = Slow5IndexedReader::open("reads.blow5")?;
+    /// for id in reader.read_ids() {
+    ///     println!("{id}");
+    /// }
+    /// # Ok(()) }
+    /// ```
     pub fn read_ids(&self) -> impl Iterator<Item = &str> {
         self.entries.keys().map(String::as_str)
     }
@@ -57,10 +74,34 @@ impl Index {
         self.entries.get(read_id).copied()
     }
 
+    /// Returns the number of reads in the index.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use slow5lib::Slow5IndexedReader;
+    ///
+    /// # fn example() -> slow5lib::Result<()> {
+    /// let reader = Slow5IndexedReader::open("reads.blow5")?;
+    /// println!("{} reads indexed", reader.read_ids().count());
+    /// # Ok(()) }
+    /// ```
     pub fn len(&self) -> usize {
         self.entries.len()
     }
 
+    /// Returns `true` if the index contains no reads.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use slow5lib::Slow5IndexedReader;
+    ///
+    /// # fn example() -> slow5lib::Result<()> {
+    /// let reader = Slow5IndexedReader::open("reads.blow5")?;
+    /// assert!(!reader.read_ids().next().is_none());
+    /// # Ok(()) }
+    /// ```
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }

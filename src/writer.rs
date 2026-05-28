@@ -61,6 +61,27 @@ impl Slow5Writer {
     ///
     /// The format is detected from the path extension (`.slow5` or `.blow5`).
     /// For BLOW5 with signal compression, set `header.version` to at least `(0, 2, 0)`.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use slow5lib::{Slow5Writer, header::{Header, RecordCompression, SignalCompression, ReadGroup}};
+    /// use slow5lib::aux::AuxMeta;
+    ///
+    /// # fn example() -> slow5lib::Result<()> {
+    /// let header = Header {
+    ///     version: (0, 2, 0),
+    ///     num_read_groups: 1,
+    ///     record_compression: RecordCompression::Zstd,
+    ///     signal_compression: SignalCompression::SvbZd,
+    ///     read_groups: vec![ReadGroup::default()],
+    ///     aux_meta: AuxMeta::default(),
+    /// };
+    /// let mut writer = Slow5Writer::create("out.blow5", header)?;
+    /// // writer.write(&record)?;
+    /// writer.finish()?;
+    /// # Ok(()) }
+    /// ```
     pub fn create(path: impl AsRef<Path>, header: Header) -> Result<Self> {
         let path = path.as_ref();
 
@@ -106,6 +127,43 @@ impl Slow5Writer {
     }
 
     /// Compress and write a single record.
+    ///
+    /// The signal is encoded and compressed according to the compression settings
+    /// specified in the header at construction time.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use slow5lib::{Slow5Writer, record::Record};
+    /// use slow5lib::header::{Header, RecordCompression, SignalCompression, ReadGroup};
+    /// use slow5lib::aux::AuxMeta;
+    /// use std::collections::HashMap;
+    ///
+    /// # fn example() -> slow5lib::Result<()> {
+    /// let header = Header {
+    ///     version: (0, 2, 0),
+    ///     num_read_groups: 1,
+    ///     record_compression: RecordCompression::Zstd,
+    ///     signal_compression: SignalCompression::SvbZd,
+    ///     read_groups: vec![ReadGroup::default()],
+    ///     aux_meta: AuxMeta::default(),
+    /// };
+    /// let mut writer = Slow5Writer::create("out.blow5", header)?;
+    ///
+    /// let record = Record {
+    ///     read_id: "my-read-001".to_string(),
+    ///     read_group: 0,
+    ///     digitisation: 2048.0,
+    ///     offset: -224.0,
+    ///     range: 1463.0,
+    ///     sampling_rate: 4000.0,
+    ///     raw_signal: vec![512i16, 515, 510, 518, 511],
+    ///     aux: HashMap::new(),
+    /// };
+    /// writer.write(&record)?;
+    /// writer.finish()?;
+    /// # Ok(()) }
+    /// ```
     pub fn write(&mut self, record: &Record) -> Result<()> {
         match &mut self.state {
             WriterState::Blow5 {
@@ -146,6 +204,26 @@ impl Slow5Writer {
     /// Write the EOF marker (BLOW5) or flush (SLOW5) and close the file.
     ///
     /// Consumes `self` so the writer cannot be used after finishing.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use slow5lib::{Slow5Writer, header::{Header, RecordCompression, SignalCompression, ReadGroup}};
+    /// use slow5lib::aux::AuxMeta;
+    ///
+    /// # fn example() -> slow5lib::Result<()> {
+    /// let header = Header {
+    ///     version: (0, 2, 0),
+    ///     num_read_groups: 1,
+    ///     record_compression: RecordCompression::None,
+    ///     signal_compression: SignalCompression::None,
+    ///     read_groups: vec![ReadGroup::default()],
+    ///     aux_meta: AuxMeta::default(),
+    /// };
+    /// let writer = Slow5Writer::create("out.blow5", header)?;
+    /// writer.finish()?; // flushes and writes EOF marker
+    /// # Ok(()) }
+    /// ```
     pub fn finish(self) -> Result<()> {
         match self.state {
             WriterState::Blow5 { mut inner, .. } => {

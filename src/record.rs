@@ -6,10 +6,24 @@ use crate::header::SignalCompression;
 
 /// A record whose signal is still in compressed form.
 ///
-/// Produced by `Slow5Reader::records_raw()`. The I/O cost is paid to construct
-/// this; call `decompress()` (CPU-bound) to obtain a `Record`. Keeping these
-/// two steps separate allows callers to parallelise decompression with rayon's
-/// `par_bridge()` while disk reads remain sequential.
+/// Produced by [`Slow5Reader::records_raw()`](crate::Slow5Reader::records_raw). The I/O cost is paid to construct
+/// this; call [`decompress()`](RawRecord::decompress) (CPU-bound) to obtain a [`Record`].
+/// Keeping these two steps separate allows callers to parallelise decompression
+/// with rayon's `par_bridge()` while disk reads remain sequential.
+///
+/// # Examples
+///
+/// ```no_run
+/// use slow5lib::Slow5Reader;
+///
+/// # fn example() -> slow5lib::Result<()> {
+/// let mut reader = Slow5Reader::open("reads.blow5")?;
+/// for raw in reader.records_raw() {
+///     let rec = raw?.decompress()?;
+///     println!("{}: {} samples", rec.read_id, rec.raw_signal.len());
+/// }
+/// # Ok(()) }
+/// ```
 #[derive(Debug)]
 pub struct RawRecord {
     pub read_id: String,
@@ -29,12 +43,25 @@ pub struct RawRecord {
 }
 
 impl RawRecord {
-    /// Decompress the raw signal, returning a fully decoded `Record`.
+    /// Decompress the raw signal, returning a fully decoded [`Record`].
     ///
     /// For SvbZd: reverse zigzag-delta decode on u32 values, then U32Classic
     /// decode, then truncate to i16. For uncompressed: reinterpret bytes as i16.
     ///
     /// This is the CPU-bound half of reading a BLOW5 record.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use slow5lib::Slow5Reader;
+    ///
+    /// # fn example() -> slow5lib::Result<()> {
+    /// let mut reader = Slow5Reader::open("reads.blow5")?;
+    /// // records_raw() pays only the I/O cost; decompress() pays the CPU cost.
+    /// let rec = reader.records_raw().next().unwrap()?.decompress()?;
+    /// println!("{}: {} samples", rec.read_id, rec.raw_signal.len());
+    /// # Ok(()) }
+    /// ```
     pub fn decompress(self) -> Result<Record> {
         let raw_signal =
             crate::compression::decompress_signal(&self.signal_bytes, self.signal_compression)?;
@@ -52,6 +79,33 @@ impl RawRecord {
 }
 
 /// A fully decoded SLOW5/BLOW5 record.
+///
+/// Produced by [`RawRecord::decompress()`], [`Slow5Reader::records()`](crate::Slow5Reader::records),
+/// or [`Slow5IndexedReader::get()`](crate::Slow5IndexedReader::get).
+///
+/// # Examples
+///
+/// ```
+/// use slow5lib::record::Record;
+/// use std::collections::HashMap;
+///
+/// let record = Record {
+///     read_id: "read-001".to_string(),
+///     read_group: 0,
+///     digitisation: 2048.0,
+///     offset: -224.0,
+///     range: 1463.0,
+///     sampling_rate: 4000.0,
+///     raw_signal: vec![512i16, 515, 510],
+///     aux: HashMap::new(),
+/// };
+/// // Convert ADC samples to picoamperes
+/// let pa: Vec<f32> = record.raw_signal.iter()
+///     .map(|&s| (s as f64 + record.offset) * record.range / record.digitisation)
+///     .map(|v| v as f32)
+///     .collect();
+/// assert_eq!(pa.len(), 3);
+/// ```
 #[derive(Debug)]
 pub struct Record {
     pub read_id: String,

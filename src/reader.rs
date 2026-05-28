@@ -49,6 +49,20 @@ impl Slow5Reader {
     /// Open a SLOW5 or BLOW5 file for sequential reading.
     ///
     /// The file format is detected from the path extension (`.blow5` or `.slow5`).
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use slow5lib::Slow5Reader;
+    ///
+    /// # fn example() -> slow5lib::Result<()> {
+    /// let mut reader = Slow5Reader::open("reads.slow5")?;
+    /// for record in reader.records() {
+    ///     let r = record?;
+    ///     println!("{}: {} samples", r.read_id, r.raw_signal.len());
+    /// }
+    /// # Ok(()) }
+    /// ```
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
 
@@ -91,6 +105,19 @@ impl Slow5Reader {
         })
     }
 
+    /// Returns the parsed file header.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use slow5lib::Slow5Reader;
+    ///
+    /// # fn example() -> slow5lib::Result<()> {
+    /// let reader = Slow5Reader::open("reads.blow5")?;
+    /// let h = reader.header();
+    /// println!("version {}.{}.{}", h.version.0, h.version.1, h.version.2);
+    /// # Ok(()) }
+    /// ```
     pub fn header(&self) -> &Header {
         &self.header
     }
@@ -98,13 +125,27 @@ impl Slow5Reader {
     /// Iterate over records without decompressing the signal.
     ///
     /// Each call to `next()` performs only I/O, reading compressed bytes off
-    /// disk. Call `RawRecord::decompress()` to pay the CPU cost. This split
-    /// lets callers use `par_bridge()` to decompress in parallel while keeping
-    /// reads sequential.
+    /// disk. Call [`RawRecord::decompress()`](crate::RawRecord::decompress) to pay the CPU cost.
+    /// This split lets callers use `par_bridge()` to decompress in parallel while
+    /// keeping reads sequential.
     ///
     /// For SLOW5 text files, the signal is parsed from text on each call and
     /// stored as raw bytes; `decompress()` unpacks them with no additional
     /// decompression work.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use slow5lib::Slow5Reader;
+    ///
+    /// # fn example() -> slow5lib::Result<()> {
+    /// let mut reader = Slow5Reader::open("reads.blow5")?;
+    /// for raw in reader.records_raw() {
+    ///     let rec = raw?.decompress()?;
+    ///     println!("{}", rec.read_id);
+    /// }
+    /// # Ok(()) }
+    /// ```
     pub fn records_raw(&mut self) -> RecordsRaw<'_> {
         RecordsRaw {
             reader: self,
@@ -115,8 +156,26 @@ impl Slow5Reader {
     /// Iterate over fully decoded records.
     ///
     /// Equivalent to `records_raw().map(|r| r?.decompress())`. Single-threaded.
-    /// For high-throughput parallel decompression, use `records_raw()` with
-    /// rayon's `par_bridge()` instead.
+    /// For high-throughput parallel decompression, use [`records_raw()`](Slow5Reader::records_raw)
+    /// with rayon's `par_bridge()` instead.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use slow5lib::Slow5Reader;
+    ///
+    /// # fn example() -> slow5lib::Result<()> {
+    /// let mut reader = Slow5Reader::open("reads.blow5")?;
+    /// for record in reader.records() {
+    ///     let r = record?;
+    ///     let pa: Vec<f32> = r.raw_signal.iter()
+    ///         .map(|&s| (s as f64 + r.offset) * r.range / r.digitisation)
+    ///         .map(|v| v as f32)
+    ///         .collect();
+    ///     println!("{}: first pA = {:.2}", r.read_id, pa[0]);
+    /// }
+    /// # Ok(()) }
+    /// ```
     pub fn records(&mut self) -> impl Iterator<Item = Result<Record>> + '_ {
         self.records_raw()
             .map(|r| r.and_then(RawRecord::decompress))
@@ -130,6 +189,23 @@ impl Slow5Reader {
     /// Disk reads remain sequential (one thread); decompression is distributed
     /// across the rayon pool. The disk is the ceiling: adding threads keeps it
     /// saturated rather than waiting on a single-core decompression bottleneck.
+    ///
+    /// Requires the `rayon` feature.
+    ///
+    /// # Examples
+    ///
+    /// ```ignore
+    /// use slow5lib::Slow5Reader;
+    /// use rayon::prelude::*;
+    ///
+    /// # fn example() -> slow5lib::Result<()> {
+    /// let mut reader = Slow5Reader::open("reads.blow5")?;
+    /// reader.par_records().for_each(|rec| {
+    ///     let r = rec.unwrap();
+    ///     println!("{}: {} samples", r.read_id, r.raw_signal.len());
+    /// });
+    /// # Ok(()) }
+    /// ```
     pub fn par_records(
         &mut self,
     ) -> impl rayon::iter::ParallelIterator<Item = Result<Record>> + '_ {

@@ -1,12 +1,30 @@
-/// Auxiliary field types and values for SLOW5/BLOW5 records.
-///
-/// Auxiliary fields follow the eight primary fields in every record. Their
-/// schema (ordered name + type pairs) is declared once in the file header;
-/// each record then carries one value per field.
+//! Auxiliary field types, values, and schema for SLOW5/BLOW5 records.
+//!
+//! Auxiliary fields follow the eight primary fields in every record. Their
+//! schema (ordered name + type pairs) is declared once in the file header;
+//! each record then carries one value per field.
 use crate::Result;
 use crate::error::SlowError;
 
 /// Type of a SLOW5/BLOW5 auxiliary field.
+///
+/// Scalar types map to their C equivalents (`int8_t`, `uint32_t`, etc.).
+/// Array types carry a `u32` element-count prefix in the binary format.
+/// Enum variants are stored as a `uint8_t` index.
+///
+/// # Examples
+///
+/// ```
+/// use slow5lib::AuxType;
+///
+/// let t = AuxType::Int32;
+/// assert!(matches!(t, AuxType::Int32));
+///
+/// let et = AuxType::Enum(vec!["strand_plus".into(), "strand_minus".into()]);
+/// if let AuxType::Enum(variants) = &et {
+///     assert_eq!(variants[0], "strand_plus");
+/// }
+/// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuxType {
     Int8,
@@ -36,6 +54,27 @@ pub enum AuxType {
 }
 
 /// Value of a SLOW5/BLOW5 auxiliary field.
+///
+/// Each variant corresponds to an [`AuxType`]. Missing values (type-specific
+/// sentinels in the binary format, `"."` in the text format) are represented
+/// by `AuxValue::Missing` regardless of type.
+///
+/// # Examples
+///
+/// ```
+/// use slow5lib::AuxValue;
+///
+/// let v = AuxValue::Int32(42);
+/// assert!(matches!(v, AuxValue::Int32(42)));
+///
+/// let missing = AuxValue::Missing;
+/// assert!(matches!(missing, AuxValue::Missing));
+///
+/// // Pattern match to extract the inner value
+/// if let AuxValue::Float(f) = AuxValue::Float(3.14) {
+///     assert!((f - 3.14).abs() < 0.001);
+/// }
+/// ```
 #[derive(Debug, Clone, PartialEq)]
 pub enum AuxValue {
     Int8(i8),
@@ -66,6 +105,27 @@ pub enum AuxValue {
 }
 
 /// Schema for auxiliary fields: ordered name + type pairs from the file header.
+///
+/// `names` and `types` are parallel vectors: `names[i]` is the name of the field
+/// whose type is `types[i]`. Use `AuxMeta::default()` for a file with no auxiliary
+/// fields.
+///
+/// # Examples
+///
+/// ```
+/// use slow5lib::AuxMeta;
+/// use slow5lib::AuxType;
+///
+/// let meta = AuxMeta {
+///     names: vec!["channel_number".to_string(), "start_time".to_string()],
+///     types: vec![AuxType::UInt32, AuxType::UInt64],
+/// };
+/// assert_eq!(meta.len(), 2);
+/// assert!(!meta.is_empty());
+///
+/// let empty = AuxMeta::default();
+/// assert!(empty.is_empty());
+/// ```
 #[derive(Debug, Clone, Default)]
 pub struct AuxMeta {
     /// Auxiliary field names in header order.
@@ -75,10 +135,33 @@ pub struct AuxMeta {
 }
 
 impl AuxMeta {
+    /// Returns `true` if there are no auxiliary fields in this schema.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use slow5lib::AuxMeta;
+    ///
+    /// assert!(AuxMeta::default().is_empty());
+    /// ```
     pub fn is_empty(&self) -> bool {
         self.names.is_empty()
     }
 
+    /// Returns the number of auxiliary fields in this schema.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use slow5lib::AuxMeta;
+    /// use slow5lib::AuxType;
+    ///
+    /// let meta = AuxMeta {
+    ///     names: vec!["score".to_string()],
+    ///     types: vec![AuxType::Float],
+    /// };
+    /// assert_eq!(meta.len(), 1);
+    /// ```
     pub fn len(&self) -> usize {
         self.names.len()
     }
