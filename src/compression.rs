@@ -21,7 +21,7 @@ pub(crate) fn decompress_signal(bytes: &[u8], method: SignalCompression) -> Resu
 
 /// Maximum decompressed size accepted for a single BLOW5 record.
 /// Prevents decompression bombs from hanging fuzz targets or starving real workloads.
-const MAX_RECORD_DECOMP: usize = 256 * 1024 * 1024;
+pub(crate) const MAX_RECORD_DECOMP: usize = 256 * 1024 * 1024;
 
 /// Decompress a BLOW5 record buffer using zstd.
 pub(crate) fn decompress_record_zstd(bytes: &[u8]) -> Result<Vec<u8>> {

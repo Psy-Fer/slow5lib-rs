@@ -33,6 +33,9 @@ enum ReaderState {
         signal_compression: SignalCompression,
         #[allow(dead_code)]
         start_rec_offset: u64,
+        // Reused across records to avoid per-record ZSTD_DCtx alloc/free.
+        // None when record_compression is not Zstd.
+        zstd_decompressor: Option<zstd::bulk::Decompressor<'static>>,
     },
     Slow5 {
         inner: BufReader<File>,
@@ -79,6 +82,15 @@ impl Slow5Reader {
         let start_rec_offset = inner.stream_position().map_err(SlowError::Io)?;
         let record_compression = header.record_compression;
         let signal_compression = header.signal_compression;
+
+        let zstd_decompressor = if matches!(record_compression, RecordCompression::Zstd) {
+            let d = zstd::bulk::Decompressor::new()
+                .map_err(|e| SlowError::Decompression(e.to_string()))?;
+            Some(d)
+        } else {
+            None
+        };
+
         Ok(Self {
             header,
             state: ReaderState::Blow5 {
@@ -86,6 +98,7 @@ impl Slow5Reader {
                 record_compression,
                 signal_compression,
                 start_rec_offset,
+                zstd_decompressor,
             },
         })
     }
@@ -233,12 +246,14 @@ impl<'a> Iterator for RecordsRaw<'a> {
                 inner,
                 record_compression,
                 signal_compression,
+                zstd_decompressor,
                 ..
             } => read_next_raw_record(
                 inner,
                 *record_compression,
                 *signal_compression,
                 &self.reader.header.aux_meta,
+                zstd_decompressor.as_mut(),
             ),
             ReaderState::Slow5 { inner, col_idx } => {
                 crate::slow5::read_next_record(inner, col_idx, &self.reader.header.aux_meta)
@@ -267,6 +282,7 @@ fn read_next_raw_record<R: Read>(
     record_compression: RecordCompression,
     signal_compression: SignalCompression,
     aux_meta: &AuxMeta,
+    zstd_decompressor: Option<&mut zstd::bulk::Decompressor<'static>>,
 ) -> Result<Option<RawRecord>> {
     // Read the 8-byte record_size, but we must handle the 5-byte EOF marker.
     // Strategy: read 5 bytes first; if they match b"5WOLB" we're done.
@@ -309,7 +325,11 @@ fn read_next_raw_record<R: Read>(
     // Decompress the record bytes if needed
     let buf = match record_compression {
         RecordCompression::None => record_bytes,
-        RecordCompression::Zstd => crate::compression::decompress_record_zstd(&record_bytes)?,
+        RecordCompression::Zstd => {
+            let d = zstd_decompressor.expect("zstd decompressor present");
+            d.decompress(&record_bytes, crate::compression::MAX_RECORD_DECOMP)
+                .map_err(|e| SlowError::Decompression(e.to_string()))?
+        }
         RecordCompression::Zlib => crate::compression::decompress_record_zlib(&record_bytes)?,
     };
 
