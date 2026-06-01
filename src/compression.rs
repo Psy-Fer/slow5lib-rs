@@ -1,3 +1,5 @@
+use std::cell::RefCell;
+
 use flate2::Compression;
 use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
@@ -23,10 +25,24 @@ pub(crate) fn decompress_signal(bytes: &[u8], method: SignalCompression) -> Resu
 /// Prevents decompression bombs from hanging fuzz targets or starving real workloads.
 pub(crate) const MAX_RECORD_DECOMP: usize = 256 * 1024 * 1024;
 
-/// Decompress a BLOW5 record buffer using zstd.
+/// Decompress a BLOW5 record buffer using a thread-local zstd decompressor context.
+///
+/// The `ZSTD_DCtx` is allocated once per thread on first use and reused for all
+/// subsequent calls on that thread. Safe to call concurrently from multiple threads
+/// -- each thread has its own independent context with no shared state.
 pub(crate) fn decompress_record_zstd(bytes: &[u8]) -> Result<Vec<u8>> {
-    zstd::bulk::decompress(bytes, MAX_RECORD_DECOMP)
-        .map_err(|e| SlowError::Decompression(e.to_string()))
+    thread_local! {
+        static DECOMP: RefCell<Option<zstd::bulk::Decompressor<'static>>> =
+            const { RefCell::new(None) };
+    }
+    DECOMP.with(|cell| {
+        let mut opt = cell.borrow_mut();
+        let d = opt.get_or_insert_with(|| {
+            zstd::bulk::Decompressor::new().expect("zstd decompressor init")
+        });
+        d.decompress(bytes, MAX_RECORD_DECOMP)
+            .map_err(|e| SlowError::Decompression(e.to_string()))
+    })
 }
 
 /// Decompress a BLOW5 record buffer using zlib.
