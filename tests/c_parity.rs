@@ -41,6 +41,32 @@ fn skip_unless_slow5tools() -> Option<String> {
     }
 }
 
+fn skip_unless_slow5tools_zstd() -> Option<String> {
+    let st = skip_unless_slow5tools()?;
+    // Write a tiny zstd BLOW5 and ask slow5tools to read it; if it errors with
+    // "not compiled with zstd support" we skip rather than fail.
+    let tmp = "/tmp/slow5lib_probe_zstd.blow5";
+    let records = read_parity_input();
+    write_blow5(
+        tmp,
+        &records[..1],
+        RecordCompression::Zstd,
+        SignalCompression::SvbZd,
+    );
+    let out = Command::new(&st)
+        .args(["view", "--to", "slow5", tmp])
+        .output()
+        .expect("spawn slow5tools view");
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if stderr.contains("not been compiled with zstd") {
+            eprintln!("c_parity: slow5tools lacks zstd support -- skipping zstd test");
+            return None;
+        }
+    }
+    Some(st)
+}
+
 fn skip_unless_small_blow5() -> bool {
     if std::path::Path::new(SMALL_BLOW5).exists() {
         true
@@ -164,7 +190,7 @@ fn c_parity_slow5tools_output_matches_rust_reader() {
 /// slow5tools can read a zstd+svbzd BLOW5 produced by the Rust writer.
 #[test]
 fn c_parity_zstd_rust_writer_readable_by_slow5tools() {
-    let Some(slow5tools) = skip_unless_slow5tools() else {
+    let Some(slow5tools) = skip_unless_slow5tools_zstd() else {
         return;
     };
 
