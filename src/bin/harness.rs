@@ -25,8 +25,8 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use slow5lib::aux::AuxValue;
 use slow5lib::aux::AuxMeta;
+use slow5lib::aux::AuxValue;
 use slow5lib::header::{Header, ReadGroup, RecordCompression, SignalCompression};
 use slow5lib::record::Record;
 use slow5lib::{Slow5IndexedReader, Slow5Reader, Slow5Writer};
@@ -71,16 +71,28 @@ fn parse_args() -> Args {
     let mut i = 0;
     while i < raw.len() {
         match raw[i].as_str() {
-            "--slow5tools"   => { i += 1; args.slow5tools = raw[i].clone(); }
-            "--n-correct"    => { i += 1; args.n_correct  = raw[i].parse().expect("--n-correct integer"); }
-            "--n-indexed"    => { i += 1; args.n_indexed  = raw[i].parse().expect("--n-indexed integer"); }
-            "--n-write"      => { i += 1; args.n_write    = raw[i].parse().expect("--n-write integer"); }
+            "--slow5tools" => {
+                i += 1;
+                args.slow5tools = raw[i].clone();
+            }
+            "--n-correct" => {
+                i += 1;
+                args.n_correct = raw[i].parse().expect("--n-correct integer");
+            }
+            "--n-indexed" => {
+                i += 1;
+                args.n_indexed = raw[i].parse().expect("--n-indexed integer");
+            }
+            "--n-write" => {
+                i += 1;
+                args.n_write = raw[i].parse().expect("--n-write integer");
+            }
             "--skip-correct" => args.skip_correct = true,
-            "--skip-seq"     => args.skip_seq     = true,
-            "--skip-par"     => args.skip_par     = true,
-            "--skip-idx"     => args.skip_idx     = true,
-            "--skip-write"   => args.skip_write   = true,
-            "--skip-c"       => args.skip_c       = true,
+            "--skip-seq" => args.skip_seq = true,
+            "--skip-par" => args.skip_par = true,
+            "--skip-idx" => args.skip_idx = true,
+            "--skip-write" => args.skip_write = true,
+            "--skip-c" => args.skip_c = true,
             other if !other.starts_with('-') => {
                 if args.file.as_os_str().is_empty() {
                     args.file = PathBuf::from(other);
@@ -103,7 +115,9 @@ fn parse_args() -> Args {
         eprintln!("  --n-correct N        reads for correctness check  [1000]");
         eprintln!("  --n-indexed N        reads for indexed benchmark  [10000]");
         eprintln!("  --n-write N          reads for write benchmark  [10000]");
-        eprintln!("  --skip-correct / --skip-seq / --skip-par / --skip-idx / --skip-write / --skip-c");
+        eprintln!(
+            "  --skip-correct / --skip-seq / --skip-par / --skip-idx / --skip-write / --skip-c"
+        );
         std::process::exit(1);
     }
     args
@@ -115,7 +129,8 @@ fn parse_args() -> Args {
 /// any decoding error. XOR'd across reads gives a whole-sample-set fingerprint.
 fn signal_hash(signal: &[i16]) -> u64 {
     signal.iter().fold(0u64, |h, &s| {
-        h.wrapping_mul(0x517cc1b727220a95).wrapping_add(s as u16 as u64)
+        h.wrapping_mul(0x517cc1b727220a95)
+            .wrapping_add(s as u16 as u64)
     })
 }
 
@@ -145,42 +160,68 @@ fn slow5tools_ok(st: &str) -> bool {
 
 fn fmt_dur(d: Duration) -> String {
     let s = d.as_secs_f64();
-    if s >= 3600.0 { format!("{:.1}h", s / 3600.0) }
-    else if s >= 60.0 { format!("{:.1}m", s / 60.0) }
-    else { format!("{:.2}s", s) }
+    if s >= 3600.0 {
+        format!("{:.1}h", s / 3600.0)
+    } else if s >= 60.0 {
+        format!("{:.1}m", s / 60.0)
+    } else {
+        format!("{:.2}s", s)
+    }
 }
 
 /// Print a benchmark row with timing, throughput, and an optional note.
 fn row(label: &str, records: u64, bytes: u64, d: Duration, note: &str) {
     let s = d.as_secs_f64();
-    let rps  = records as f64 / s;
+    let rps = records as f64 / s;
     let gbps = bytes as f64 / s / 1e9;
-    let rps_str  = if records > 0 { format!("{rps:>10.0} reads/s") } else { " ".repeat(17) };
-    let gbps_str = if bytes   > 0 { format!("{gbps:>6.2} GB/s") } else { " ".repeat(12) };
-    println!("  {:<22} {:>7}  {rps_str}  {gbps_str}  {note}", label, fmt_dur(d));
+    let rps_str = if records > 0 {
+        format!("{rps:>10.0} reads/s")
+    } else {
+        " ".repeat(17)
+    };
+    let gbps_str = if bytes > 0 {
+        format!("{gbps:>6.2} GB/s")
+    } else {
+        " ".repeat(12)
+    };
+    println!(
+        "  {:<22} {:>7}  {rps_str}  {gbps_str}  {note}",
+        label,
+        fmt_dur(d)
+    );
 }
 
-fn separator() { println!("{}", "-".repeat(72)); }
+fn separator() {
+    println!("{}", "-".repeat(72));
+}
 
 fn aux_approx_eq(a: &AuxValue, b: &AuxValue) -> bool {
     match (a, b) {
-        (AuxValue::Float(x),  AuxValue::Float(y))  => rel_close_f32(*x, *y),
+        (AuxValue::Float(x), AuxValue::Float(y)) => rel_close_f32(*x, *y),
         (AuxValue::Double(x), AuxValue::Double(y)) => rel_close_f64(*x, *y),
         _ => a == b,
     }
 }
 
 fn rel_close_f32(a: f32, b: f32) -> bool {
-    if a == b { return true; }
+    if a == b {
+        return true;
+    }
     let m = a.abs().max(b.abs());
-    if m == 0.0 { return true; }
+    if m == 0.0 {
+        return true;
+    }
     ((a - b) / m).abs() < 1e-4
 }
 
 fn rel_close_f64(a: f64, b: f64) -> bool {
-    if a == b { return true; }
+    if a == b {
+        return true;
+    }
     let m = a.abs().max(b.abs());
-    if m == 0.0 { return true; }
+    if m == 0.0 {
+        return true;
+    }
     ((a - b) / m).abs() < 1e-6
 }
 
@@ -190,7 +231,11 @@ fn run_correctness(args: &Args, ids: &[String]) {
     let st = &args.slow5tools;
     let stride = args.n_correct.max(1);
 
-    println!("\nCorrectness check ({} reads, stride ~{})", ids.len(), stride);
+    println!(
+        "\nCorrectness check ({} reads, stride ~{})",
+        ids.len(),
+        stride
+    );
     separator();
     println!("  Extracting via slow5tools get...");
 
@@ -213,7 +258,10 @@ fn run_correctness(args: &Args, ids: &[String]) {
     let mut st_reader = Slow5Reader::open(tmp).expect("open st correctness output");
     let st_recs: std::collections::HashMap<String, Record> = st_reader
         .records()
-        .map(|r| { let rec = r.expect("st rec"); (rec.read_id.clone(), rec) })
+        .map(|r| {
+            let rec = r.expect("st rec");
+            (rec.read_id.clone(), rec)
+        })
         .collect();
 
     let rust_reader = Slow5IndexedReader::open(&args.file).expect("open indexed");
@@ -225,7 +273,9 @@ fn run_correctness(args: &Args, ids: &[String]) {
     let mut running_hash = 0u64;
 
     for id in ids {
-        let rust = rust_reader.get(id).unwrap_or_else(|e| panic!("get {id}: {e}"));
+        let rust = rust_reader
+            .get(id)
+            .unwrap_or_else(|e| panic!("get {id}: {e}"));
         let Some(st) = st_recs.get(id) else {
             eprintln!("  warning: {id} missing from slow5tools output");
             continue;
@@ -234,13 +284,15 @@ fn run_correctness(args: &Args, ids: &[String]) {
         let rh = signal_hash(&rust.raw_signal);
         let sh = signal_hash(&st.raw_signal);
         running_hash ^= rh;
-        if rh != sh { signal_mismatches += 1; }
+        if rh != sh {
+            signal_mismatches += 1;
+        }
 
         for (field, rust_val, st_val) in [
-            ("digitisation",  rust.digitisation,  st.digitisation),
-            ("offset",        rust.offset,         st.offset),
-            ("range",         rust.range,          st.range),
-            ("sampling_rate", rust.sampling_rate,  st.sampling_rate),
+            ("digitisation", rust.digitisation, st.digitisation),
+            ("offset", rust.offset, st.offset),
+            ("range", rust.range, st.range),
+            ("sampling_rate", rust.sampling_rate, st.sampling_rate),
         ] {
             // Use relative tolerance: SLOW5 text has limited precision (slow5tools
             // outputs ~9 significant figures), so absolute comparison fails for
@@ -251,8 +303,16 @@ fn run_correctness(args: &Args, ids: &[String]) {
         }
 
         for name in &aux_names {
-            let rv = rust.aux.get(name.as_str()).cloned().unwrap_or(AuxValue::Missing);
-            let sv = st.aux.get(name.as_str()).cloned().unwrap_or(AuxValue::Missing);
+            let rv = rust
+                .aux
+                .get(name.as_str())
+                .cloned()
+                .unwrap_or(AuxValue::Missing);
+            let sv = st
+                .aux
+                .get(name.as_str())
+                .cloned()
+                .unwrap_or(AuxValue::Missing);
             if !aux_approx_eq(&rv, &sv) {
                 aux_mismatches.push(format!("{id}/{name}: rust={rv:?} st={sv:?}"));
             }
@@ -260,14 +320,29 @@ fn run_correctness(args: &Args, ids: &[String]) {
     }
 
     let pass = |n: usize| if n == 0 { "PASS" } else { "FAIL" };
-    println!("  Signal:       {}  (hash 0x{running_hash:016x}, {} mismatches)",
-        pass(signal_mismatches), signal_mismatches);
-    println!("  Primary:      {}  ({} mismatches)", pass(primary_mismatches.len()), primary_mismatches.len());
-    println!("  Aux fields:   {}  ({} fields, {} mismatches)",
-        pass(aux_mismatches.len()), aux_names.len(), aux_mismatches.len());
+    println!(
+        "  Signal:       {}  (hash 0x{running_hash:016x}, {} mismatches)",
+        pass(signal_mismatches),
+        signal_mismatches
+    );
+    println!(
+        "  Primary:      {}  ({} mismatches)",
+        pass(primary_mismatches.len()),
+        primary_mismatches.len()
+    );
+    println!(
+        "  Aux fields:   {}  ({} fields, {} mismatches)",
+        pass(aux_mismatches.len()),
+        aux_names.len(),
+        aux_mismatches.len()
+    );
 
-    for m in primary_mismatches.iter().take(3) { println!("    {m}"); }
-    for m in aux_mismatches.iter().take(5)     { println!("    {m}"); }
+    for m in primary_mismatches.iter().take(3) {
+        println!("    {m}");
+    }
+    for m in aux_mismatches.iter().take(5) {
+        println!("    {m}");
+    }
 }
 
 // ── Sequential benchmark ──────────────────────────────────────────────────────
@@ -288,7 +363,13 @@ fn run_seq(args: &Args, file_bytes: u64, have_c: bool) {
         records += 1;
     }
     let rust_dur = t0.elapsed();
-    row("Rust", records, file_bytes, rust_dur, &format!("hash 0x{hash:016x}"));
+    row(
+        "Rust",
+        records,
+        file_bytes,
+        rust_dur,
+        &format!("hash 0x{hash:016x}"),
+    );
 
     if have_c {
         // Use -t 1 so both tools are single-threaded.
@@ -302,7 +383,13 @@ fn run_seq(args: &Args, file_bytes: u64, have_c: bool) {
             .expect("spawn slow5tools view");
         let st_dur = t0.elapsed();
         if status.success() {
-            row("slow5tools view -t 1", records, file_bytes, st_dur, "[+ text encoding]");
+            row(
+                "slow5tools view -t 1",
+                records,
+                file_bytes,
+                st_dur,
+                "[+ text encoding]",
+            );
             let ratio = st_dur.as_secs_f64() / rust_dur.as_secs_f64();
             println!("  Ratio (st/rust): {ratio:.2}x");
         }
@@ -329,13 +416,22 @@ fn run_par(args: &Args, file_bytes: u64) {
         })
         .reduce(|| (0, 0), |(ra, ha), (rb, hb)| (ra + rb, ha ^ hb));
     let dur = t0.elapsed();
-    row("Rust par_records", records, file_bytes, dur, &format!("hash 0x{hash:016x}"));
+    row(
+        "Rust par_records",
+        records,
+        file_bytes,
+        dur,
+        &format!("hash 0x{hash:016x}"),
+    );
 }
 
 // ── Indexed benchmark ─────────────────────────────────────────────────────────
 
 fn run_idx(args: &Args, ids: &[String], have_c: bool) {
-    println!("\nIndexed random access -- {} reads, evenly strided across file", ids.len());
+    println!(
+        "\nIndexed random access -- {} reads, evenly strided across file",
+        ids.len()
+    );
     println!("  Measures: index lookup + pread + block decompress + SVB-ZD decode");
     separator();
 
@@ -343,11 +439,19 @@ fn run_idx(args: &Args, ids: &[String], have_c: bool) {
     let mut hash = 0u64;
     let t0 = Instant::now();
     for id in ids {
-        let rec = reader.get(id).unwrap_or_else(|e| panic!("indexed get {id}: {e}"));
+        let rec = reader
+            .get(id)
+            .unwrap_or_else(|e| panic!("indexed get {id}: {e}"));
         hash ^= signal_hash(&rec.raw_signal);
     }
     let rust_dur = t0.elapsed();
-    row("Rust indexed", ids.len() as u64, 0, rust_dur, &format!("hash 0x{hash:016x}"));
+    row(
+        "Rust indexed",
+        ids.len() as u64,
+        0,
+        rust_dur,
+        &format!("hash 0x{hash:016x}"),
+    );
 
     if have_c {
         let id_list = "/tmp/harness_idx_ids.txt";
@@ -363,7 +467,13 @@ fn run_idx(args: &Args, ids: &[String], have_c: bool) {
             .expect("spawn slow5tools get");
         let st_dur = t0.elapsed();
         if status.success() {
-            row("slow5tools get", ids.len() as u64, 0, st_dur, "[+ text encoding]");
+            row(
+                "slow5tools get",
+                ids.len() as u64,
+                0,
+                st_dur,
+                "[+ text encoding]",
+            );
             let ratio = st_dur.as_secs_f64() / rust_dur.as_secs_f64();
             println!("  Ratio (st/rust): {ratio:.2}x");
         }
@@ -388,7 +498,9 @@ fn run_write(args: &Args, ids: &[String], have_c: bool) {
     let mut writer = Slow5Writer::create(tmp_rust, header).expect("create rust write output");
     let t0 = Instant::now();
     for id in ids {
-        let rec = src_reader.get(id).unwrap_or_else(|e| panic!("write get {id}: {e}"));
+        let rec = src_reader
+            .get(id)
+            .unwrap_or_else(|e| panic!("write get {id}: {e}"));
         writer.write(&rec).expect("write record");
     }
     writer.finish().expect("finish write");
@@ -402,8 +514,10 @@ fn run_write(args: &Args, ids: &[String], have_c: bool) {
         let tmp_st = "/tmp/harness_write_st.blow5";
         let t0 = Instant::now();
         let status = Command::new(&args.slow5tools)
-            .args(["get", "--to", "blow5", "-c", "zstd", "-s", "svb-zd",
-                   "-t", "1", "-l", id_list, "-o", tmp_st])
+            .args([
+                "get", "--to", "blow5", "-c", "zstd", "-s", "svb-zd", "-t", "1", "-l", id_list,
+                "-o", tmp_st,
+            ])
             .arg(&args.file)
             .stderr(std::process::Stdio::null())
             .status()
@@ -411,7 +525,13 @@ fn run_write(args: &Args, ids: &[String], have_c: bool) {
         let st_dur = t0.elapsed();
         if status.success() {
             let st_bytes = fs::metadata(tmp_st).map(|m| m.len()).unwrap_or(0);
-            row("slow5tools get -t 1", ids.len() as u64, st_bytes, st_dur, "");
+            row(
+                "slow5tools get -t 1",
+                ids.len() as u64,
+                st_bytes,
+                st_dur,
+                "",
+            );
             let ratio = st_dur.as_secs_f64() / rust_dur.as_secs_f64();
             println!("  Ratio (st/rust): {ratio:.2}x");
         }
@@ -441,7 +561,14 @@ fn main() {
     println!("slow5lib harness");
     println!("================");
     println!("File:       {} ({:.1} GB)", args.file.display(), gb);
-    println!("slow5tools: {}", if have_c { args.slow5tools.as_str() } else { "not available (C comparisons skipped)" });
+    println!(
+        "slow5tools: {}",
+        if have_c {
+            args.slow5tools.as_str()
+        } else {
+            "not available (C comparisons skipped)"
+        }
+    );
 
     // Build/load index and collect all read IDs
     print!("\nLoading index... ");
@@ -449,11 +576,15 @@ fn main() {
     let t0 = Instant::now();
     let reader = Slow5IndexedReader::open(&args.file).expect("open indexed reader");
     let all_ids: Vec<String> = reader.read_ids().map(str::to_string).collect();
-    println!("{} reads  ({:.2}s)", all_ids.len(), t0.elapsed().as_secs_f64());
+    println!(
+        "{} reads  ({:.2}s)",
+        all_ids.len(),
+        t0.elapsed().as_secs_f64()
+    );
 
     let correct_ids = strided_ids(&all_ids, args.n_correct);
     let indexed_ids = strided_ids(&all_ids, args.n_indexed);
-    let write_ids   = strided_ids(&all_ids, args.n_write);
+    let write_ids = strided_ids(&all_ids, args.n_write);
 
     if !args.skip_correct && have_c {
         run_correctness(&args, &correct_ids);
