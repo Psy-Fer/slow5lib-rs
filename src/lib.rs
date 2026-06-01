@@ -73,7 +73,8 @@
 //!
 //! ## Parallel decompression
 //!
-//! Disk I/O stays on one thread while decompression fans out across the rayon pool.
+//! Reads all compressed records in one sequential I/O pass, then decompresses
+//! across the rayon thread pool with no lock contention.
 //! Requires `features = ["rayon"]` in your `Cargo.toml`.
 //!
 //! ```ignore
@@ -82,25 +83,12 @@
 //!
 //! fn main() -> Result<()> {
 //!     let mut reader = Slow5Reader::open("reads.blow5")?;
-//!     reader.records_raw()
-//!         .par_bridge()
-//!         .map(|r| r?.decompress())
-//!         .for_each(|rec| {
-//!             let r = rec.unwrap();
-//!             println!("{}: {} samples", r.read_id, r.raw_signal.len());
-//!         });
+//!     reader.par_records().for_each(|rec| {
+//!         let r = rec.unwrap();
+//!         println!("{}: {} samples", r.read_id, r.raw_signal.len());
+//!     });
 //!     Ok(())
 //! }
-//! ```
-//!
-//! Or use the convenience wrapper:
-//!
-//! ```ignore
-//! # use slow5lib::{Slow5Reader, Result};
-//! # fn main() -> Result<()> {
-//! # let mut reader = Slow5Reader::open("reads.blow5")?;
-//! reader.par_records().for_each(|rec| { /* ... */ });
-//! # Ok(()) }
 //! ```
 //!
 //! # Main types

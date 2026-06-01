@@ -9,7 +9,7 @@ use crate::header::SignalCompression;
 /// Produced by [`Slow5Reader::records_raw()`](crate::Slow5Reader::records_raw). The I/O cost is paid to construct
 /// this; call [`decompress()`](RawRecord::decompress) (CPU-bound) to obtain a [`Record`].
 /// Keeping these two steps separate allows callers to parallelise decompression
-/// with rayon's `par_bridge()` while disk reads remain sequential.
+/// while disk reads remain sequential.
 ///
 /// # Examples
 ///

@@ -404,7 +404,7 @@ fn run_par(args: &Args, file_bytes: u64) {
     use rayon::prelude::*;
 
     println!("\nParallel read -- whole file, rayon par_records");
-    println!("  I/O sequential on one thread; decompression fanned out across thread pool");
+    println!("  Sequential I/O pass collects all raw records, then rayon decompresses in parallel");
     separator();
 
     let mut reader = Slow5Reader::open(&args.file).expect("open par");

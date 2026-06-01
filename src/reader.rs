@@ -11,19 +11,14 @@ use crate::record::{RawRecord, Record};
 
 /// Sequential reader for SLOW5 (text) and BLOW5 (binary) files.
 ///
-/// Not `Sync` -- owns a cursor over the file. For parallel decompression,
-/// bridge the raw record iterator into rayon:
+/// Not `Sync` -- owns a cursor over the file. For parallel decompression use
+/// [`par_records()`](Slow5Reader::par_records) (requires the `rayon` feature).
 ///
 /// ```no_run
 /// # use slow5lib::Slow5Reader;
 /// # fn example() -> slow5lib::Result<()> {
 /// # let mut reader = Slow5Reader::open("reads.blow5")?;
-/// // Sequential
 /// for record in reader.records() { let _r = record?; }
-///
-/// // Parallel decompression (rayon feature)
-/// // use rayon::prelude::*;
-/// // reader.records_raw().par_bridge().map(|r| r?.decompress()).for_each(|_r| { });
 /// # Ok(()) }
 /// ```
 pub struct Slow5Reader {
@@ -126,8 +121,7 @@ impl Slow5Reader {
     ///
     /// Each call to `next()` performs only I/O, reading compressed bytes off
     /// disk. Call [`RawRecord::decompress()`](crate::RawRecord::decompress) to pay the CPU cost.
-    /// This split lets callers use `par_bridge()` to decompress in parallel while
-    /// keeping reads sequential.
+    /// This split is the building block for custom batched parallel decompression.
     ///
     /// For SLOW5 text files, the signal is parsed from text on each call and
     /// stored as raw bytes; `decompress()` unpacks them with no additional
@@ -156,8 +150,8 @@ impl Slow5Reader {
     /// Iterate over fully decoded records.
     ///
     /// Equivalent to `records_raw().map(|r| r?.decompress())`. Single-threaded.
-    /// For high-throughput parallel decompression, use [`records_raw()`](Slow5Reader::records_raw)
-    /// with rayon's `par_bridge()` instead.
+    /// For parallel decompression use [`par_records()`](Slow5Reader::par_records)
+    /// (requires the `rayon` feature).
     ///
     /// # Examples
     ///
@@ -184,11 +178,14 @@ impl Slow5Reader {
 
 #[cfg(feature = "rayon")]
 impl Slow5Reader {
-    /// Parallel-decompress iterator using rayon's thread pool.
+    /// Parallel-decompress all records using rayon's thread pool.
     ///
-    /// Disk reads remain sequential (one thread); decompression is distributed
-    /// across the rayon pool. The disk is the ceiling: adding threads keeps it
-    /// saturated rather than waiting on a single-core decompression bottleneck.
+    /// Reads all compressed records sequentially in one I/O pass, then
+    /// distributes decompression across the rayon pool with no lock contention.
+    /// Memory usage is proportional to the compressed file size.
+    ///
+    /// For files too large to hold in memory, use [`records_raw()`](Slow5Reader::records_raw)
+    /// and manage batching manually.
     ///
     /// Requires the `rayon` feature.
     ///
@@ -208,11 +205,10 @@ impl Slow5Reader {
     /// ```
     pub fn par_records(
         &mut self,
-    ) -> impl rayon::iter::ParallelIterator<Item = Result<Record>> + '_ {
-        use rayon::iter::{ParallelBridge, ParallelIterator};
-        self.records_raw()
-            .par_bridge()
-            .map(|r| r.and_then(RawRecord::decompress))
+    ) -> impl rayon::iter::ParallelIterator<Item = Result<Record>> {
+        use rayon::iter::{IntoParallelIterator, ParallelIterator};
+        let raw: Vec<Result<RawRecord>> = self.records_raw().collect();
+        raw.into_par_iter().map(|r| r.and_then(RawRecord::decompress))
     }
 }
 
