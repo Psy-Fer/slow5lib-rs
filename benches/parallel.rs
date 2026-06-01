@@ -71,9 +71,7 @@ fn bench_parallel_five_reads(c: &mut Criterion) {
 /// At this scale, parallel decompression should outperform sequential.
 /// Throughput is reported in bytes/sec (compressed file size).
 fn bench_parallel_large(c: &mut Criterion) {
-    let file_bytes = std::fs::metadata(SMALL_BLOW5)
-        .map(|m| m.len())
-        .unwrap_or(0);
+    let file_bytes = std::fs::metadata(SMALL_BLOW5).map(|m| m.len()).unwrap_or(0);
 
     let mut group = c.benchmark_group("parallel_large");
     group.sample_size(10);

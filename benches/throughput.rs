@@ -54,9 +54,7 @@ fn bench_sequential_five(c: &mut Criterion) {
 /// Measures end-to-end read rate in bytes/sec. Uses fewer samples
 /// because each iteration reads ~705 MB.
 fn bench_sequential_large(c: &mut Criterion) {
-    let file_bytes = std::fs::metadata(SMALL_BLOW5)
-        .map(|m| m.len())
-        .unwrap_or(0);
+    let file_bytes = std::fs::metadata(SMALL_BLOW5).map(|m| m.len()).unwrap_or(0);
 
     let mut group = c.benchmark_group("sequential_large");
     group.sample_size(10);

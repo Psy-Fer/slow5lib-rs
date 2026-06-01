@@ -24,7 +24,11 @@ fn find_slow5tools() -> Option<String> {
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false);
-    if ok { Some("slow5tools".to_string()) } else { None }
+    if ok {
+        Some("slow5tools".to_string())
+    } else {
+        None
+    }
 }
 
 fn skip_unless_slow5tools() -> Option<String> {
@@ -62,11 +66,16 @@ fn write_blow5(path: &str, records: &[Record], rec: RecordCompression, sig: Sign
         read_groups: vec![ReadGroup::default()],
         aux_meta: AuxMeta::default(),
     };
-    let mut writer = Slow5Writer::create(path, header).unwrap_or_else(|e| panic!("create {path}: {e}"));
+    let mut writer =
+        Slow5Writer::create(path, header).unwrap_or_else(|e| panic!("create {path}: {e}"));
     for r in records {
-        writer.write(r).unwrap_or_else(|e| panic!("write {path}: {e}"));
+        writer
+            .write(r)
+            .unwrap_or_else(|e| panic!("write {path}: {e}"));
     }
-    writer.finish().unwrap_or_else(|e| panic!("finish {path}: {e}"));
+    writer
+        .finish()
+        .unwrap_or_else(|e| panic!("finish {path}: {e}"));
 }
 
 /// Compare two AuxValues for approximate equality.
@@ -78,15 +87,23 @@ fn write_blow5(path: &str, records: &[Record], rec: RecordCompression, sig: Sign
 fn aux_approx_eq(a: &AuxValue, b: &AuxValue) -> bool {
     match (a, b) {
         (AuxValue::Float(x), AuxValue::Float(y)) => {
-            if x == y { return true; }
+            if x == y {
+                return true;
+            }
             let max = x.abs().max(y.abs());
-            if max == 0.0 { return true; }
+            if max == 0.0 {
+                return true;
+            }
             ((x - y) / max).abs() < 1e-4
         }
         (AuxValue::Double(x), AuxValue::Double(y)) => {
-            if x == y { return true; }
+            if x == y {
+                return true;
+            }
             let max = x.abs().max(y.abs());
-            if max == 0.0 { return true; }
+            if max == 0.0 {
+                return true;
+            }
             ((x - y) / max).abs() < 1e-6
         }
         _ => a == b,
@@ -101,8 +118,12 @@ fn aux_approx_eq(a: &AuxValue, b: &AuxValue) -> bool {
 /// Spot-checks 5 reads to keep the test fast.
 #[test]
 fn c_parity_slow5tools_output_matches_rust_reader() {
-    let Some(slow5tools) = skip_unless_slow5tools() else { return; };
-    if !skip_unless_small_blow5() { return; }
+    let Some(slow5tools) = skip_unless_slow5tools() else {
+        return;
+    };
+    if !skip_unless_small_blow5() {
+        return;
+    }
 
     let reader = Slow5IndexedReader::open(SMALL_BLOW5).expect("open small.blow5");
     let ids: Vec<String> = reader.read_ids().take(5).map(str::to_string).collect();
@@ -115,7 +136,10 @@ fn c_parity_slow5tools_output_matches_rust_reader() {
         .args(&ids)
         .status()
         .expect("spawn slow5tools get");
-    assert!(status.success(), "slow5tools get exited with status {status}");
+    assert!(
+        status.success(),
+        "slow5tools get exited with status {status}"
+    );
 
     let mut text_reader = Slow5Reader::open(tmp).expect("open slow5tools output");
     let extracted: Vec<_> = text_reader
@@ -126,7 +150,8 @@ fn c_parity_slow5tools_output_matches_rust_reader() {
     assert_eq!(extracted.len(), ids.len());
 
     for rec in &extracted {
-        let from_rust = reader.get(&rec.read_id)
+        let from_rust = reader
+            .get(&rec.read_id)
             .unwrap_or_else(|e| panic!("rust get {}: {e}", rec.read_id));
         assert_eq!(
             from_rust.raw_signal, rec.raw_signal,
@@ -139,11 +164,18 @@ fn c_parity_slow5tools_output_matches_rust_reader() {
 /// slow5tools can read a zstd+svbzd BLOW5 produced by the Rust writer.
 #[test]
 fn c_parity_zstd_rust_writer_readable_by_slow5tools() {
-    let Some(slow5tools) = skip_unless_slow5tools() else { return; };
+    let Some(slow5tools) = skip_unless_slow5tools() else {
+        return;
+    };
 
     let records = read_parity_input();
     let tmp = "/tmp/slow5lib_c_parity_zstd.blow5";
-    write_blow5(tmp, &records, RecordCompression::Zstd, SignalCompression::SvbZd);
+    write_blow5(
+        tmp,
+        &records,
+        RecordCompression::Zstd,
+        SignalCompression::SvbZd,
+    );
 
     let output = Command::new(&slow5tools)
         .args(["view", "--to", "slow5", tmp])
@@ -157,10 +189,15 @@ fn c_parity_zstd_rust_writer_readable_by_slow5tools() {
     );
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let data_lines = stdout.lines()
+    let data_lines = stdout
+        .lines()
         .filter(|l| !l.starts_with('#') && !l.starts_with('@') && !l.is_empty())
         .count();
-    assert_eq!(data_lines, records.len(), "zstd: wrong data line count from slow5tools");
+    assert_eq!(
+        data_lines,
+        records.len(),
+        "zstd: wrong data line count from slow5tools"
+    );
 }
 
 // ── Zlib parity ───────────────────────────────────────────────────────────────
@@ -171,11 +208,15 @@ fn c_parity_zstd_rust_writer_readable_by_slow5tools() {
 /// Rust reads it back and verifies signal values match the source.
 #[test]
 fn c_parity_zlib_c_generated_readable() {
-    let Some(slow5tools) = skip_unless_slow5tools() else { return; };
+    let Some(slow5tools) = skip_unless_slow5tools() else {
+        return;
+    };
 
     let tmp = "/tmp/slow5lib_c_parity_zlib_gen.blow5";
     let status = Command::new(&slow5tools)
-        .args(["view", "--to", "blow5", "-c", "zlib", "-s", "svb-zd", "-o", tmp])
+        .args([
+            "view", "--to", "blow5", "-c", "zlib", "-s", "svb-zd", "-o", tmp,
+        ])
         .arg(PARITY_INPUT)
         .status()
         .expect("spawn slow5tools view (convert to zlib)");
@@ -191,18 +232,28 @@ fn c_parity_zlib_c_generated_readable() {
     assert_eq!(from_zlib.len(), source.len(), "zlib: record count mismatch");
     for (i, (got, want)) in from_zlib.iter().zip(source.iter()).enumerate() {
         assert_eq!(got.read_id, want.read_id, "record {i}: read_id mismatch");
-        assert_eq!(got.raw_signal, want.raw_signal, "record {i}: signal mismatch");
+        assert_eq!(
+            got.raw_signal, want.raw_signal,
+            "record {i}: signal mismatch"
+        );
     }
 }
 
 /// slow5tools can read a zlib+svb-zd BLOW5 produced by the Rust writer.
 #[test]
 fn c_parity_zlib_rust_writer_readable_by_slow5tools() {
-    let Some(slow5tools) = skip_unless_slow5tools() else { return; };
+    let Some(slow5tools) = skip_unless_slow5tools() else {
+        return;
+    };
 
     let records = read_parity_input();
     let tmp = "/tmp/slow5lib_c_parity_zlib_rust.blow5";
-    write_blow5(tmp, &records, RecordCompression::Zlib, SignalCompression::SvbZd);
+    write_blow5(
+        tmp,
+        &records,
+        RecordCompression::Zlib,
+        SignalCompression::SvbZd,
+    );
 
     let output = Command::new(&slow5tools)
         .args(["view", "--to", "slow5", tmp])
@@ -216,10 +267,15 @@ fn c_parity_zlib_rust_writer_readable_by_slow5tools() {
     );
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let data_lines = stdout.lines()
+    let data_lines = stdout
+        .lines()
         .filter(|l| !l.starts_with('#') && !l.starts_with('@') && !l.is_empty())
         .count();
-    assert_eq!(data_lines, records.len(), "zlib: wrong data line count from slow5tools");
+    assert_eq!(
+        data_lines,
+        records.len(),
+        "zlib: wrong data line count from slow5tools"
+    );
 }
 
 /// slow5tools view output (SLOW5 text) and the BLOW5 indexed reader produce
@@ -230,8 +286,12 @@ fn c_parity_zlib_rust_writer_readable_by_slow5tools() {
 /// reader/indexed-reader, and compares every aux field value by name.
 #[test]
 fn c_parity_aux_fields_blow5_vs_slow5_text() {
-    let Some(slow5tools) = skip_unless_slow5tools() else { return; };
-    if !skip_unless_small_blow5() { return; }
+    let Some(slow5tools) = skip_unless_slow5tools() else {
+        return;
+    };
+    if !skip_unless_small_blow5() {
+        return;
+    }
 
     let blow5 = Slow5IndexedReader::open(SMALL_BLOW5).expect("open small.blow5");
     let ids: Vec<String> = blow5.read_ids().take(3).map(str::to_string).collect();
@@ -260,13 +320,24 @@ fn c_parity_aux_fields_blow5_vs_slow5_text() {
     assert!(!aux_names.is_empty(), "small.blow5 has no aux fields");
 
     for id in &ids {
-        let from_blow5 = blow5.get(id).unwrap_or_else(|e| panic!("indexed get {id}: {e}"));
-        let from_text = text_by_id.get(id.as_str())
+        let from_blow5 = blow5
+            .get(id)
+            .unwrap_or_else(|e| panic!("indexed get {id}: {e}"));
+        let from_text = text_by_id
+            .get(id.as_str())
             .unwrap_or_else(|| panic!("id {id} not in slow5tools output"));
 
         for name in &aux_names {
-            let v_blow5 = from_blow5.aux.get(name.as_str()).cloned().unwrap_or(AuxValue::Missing);
-            let v_text = from_text.aux.get(name.as_str()).cloned().unwrap_or(AuxValue::Missing);
+            let v_blow5 = from_blow5
+                .aux
+                .get(name.as_str())
+                .cloned()
+                .unwrap_or(AuxValue::Missing);
+            let v_text = from_text
+                .aux
+                .get(name.as_str())
+                .cloned()
+                .unwrap_or(AuxValue::Missing);
 
             assert!(
                 aux_approx_eq(&v_blow5, &v_text),
@@ -281,8 +352,12 @@ fn c_parity_aux_fields_blow5_vs_slow5_text() {
 /// slow5tools view on small.blow5 exits 0.
 #[test]
 fn c_parity_small_blow5_accepted_by_slow5tools() {
-    let Some(slow5tools) = skip_unless_slow5tools() else { return; };
-    if !skip_unless_small_blow5() { return; }
+    let Some(slow5tools) = skip_unless_slow5tools() else {
+        return;
+    };
+    if !skip_unless_small_blow5() {
+        return;
+    }
 
     let output = Command::new(&slow5tools)
         .args(["view", "--to", "slow5", SMALL_BLOW5])

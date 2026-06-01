@@ -233,12 +233,8 @@ impl Slow5IndexedReader {
                 let line = std::str::from_utf8(&buf).map_err(|e| {
                     SlowError::InvalidFormat(format!("SLOW5 line is not valid UTF-8: {e}"))
                 })?;
-                crate::slow5::parse_record_line(
-                    line.trim_end(),
-                    col_idx,
-                    &self.header.aux_meta,
-                )?
-                .decompress()
+                crate::slow5::parse_record_line(line.trim_end(), col_idx, &self.header.aux_meta)?
+                    .decompress()
             }
         }
     }

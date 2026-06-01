@@ -220,9 +220,7 @@ impl Index {
             let read_id = t
                 .split('\t')
                 .next()
-                .ok_or_else(|| {
-                    SlowError::InvalidFormat("empty data line in SLOW5 file".into())
-                })?
+                .ok_or_else(|| SlowError::InvalidFormat("empty data line in SLOW5 file".into()))?
                 .to_string();
 
             index.entries.insert(
