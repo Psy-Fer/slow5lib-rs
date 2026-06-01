@@ -3,21 +3,22 @@
 //! Each benchmark section notes exactly what work is measured so comparisons
 //! are interpreted correctly.
 //!
-//! Usage:
-//!   cargo run --bin harness -- <FILE> [OPTIONS]
-//!   cargo run --bin harness --features rayon -- <FILE> [OPTIONS]
+//! ```text
+//! cargo run --bin harness -- FILE [OPTIONS]
+//! cargo run --bin harness --features rayon -- FILE [OPTIONS]
 //!
 //! OPTIONS:
-//!   --slow5tools PATH    path to slow5tools binary  [slow5tools]
-//!   --n-correct N        reads to sample for correctness check  [1000]
-//!   --n-indexed N        reads for indexed benchmark  [10000]
-//!   --n-write N          reads for write benchmark  [10000]
+//!   --slow5tools PATH    path to slow5tools binary  [default: slow5tools]
+//!   --n-correct N        reads to sample for correctness check  [default: 1000]
+//!   --n-indexed N        reads for indexed benchmark  [default: 10000]
+//!   --n-write N          reads for write benchmark  [default: 10000]
 //!   --skip-correct       skip correctness check
 //!   --skip-seq           skip sequential read benchmark
 //!   --skip-par           skip parallel read benchmark
 //!   --skip-idx           skip indexed access benchmark
 //!   --skip-write         skip write benchmark
 //!   --skip-c             skip all slow5tools comparisons
+//! ```
 
 use std::fs;
 use std::io::{BufWriter, Write};
