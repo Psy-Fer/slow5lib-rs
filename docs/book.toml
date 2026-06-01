@@ -1,0 +1,11 @@
+[book]
+title = "slow5lib"
+authors = ["James Ferguson"]
+language = "en"
+src = "src"
+
+[output.html]
+default-theme = "rust"
+preferred-dark-theme = "ayu"
+git-repository-url = "https://github.com/Psy-Fer/slow5lib-rs"
+edit-url-template = "https://github.com/Psy-Fer/slow5lib-rs/edit/main/docs/{path}"
