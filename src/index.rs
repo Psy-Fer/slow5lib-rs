@@ -2,6 +2,8 @@ use std::collections::HashMap;
 use std::io::{BufRead, Read, Write};
 use std::path::Path;
 
+use flate2::read::ZlibDecoder;
+
 use crate::Result;
 use crate::error::SlowError;
 use crate::header::RecordCompression;
@@ -110,12 +112,16 @@ impl Index {
     ///
     /// `reader` must be positioned at the first record (after the file header).
     /// `start_offset` is the corresponding byte offset in the file.
+    ///
+    /// For compressed records, only the first few bytes are decompressed (enough
+    /// to extract the read_id). The signal is never decoded during index building.
     pub(crate) fn build_from_reader<R: Read>(
         reader: &mut R,
         record_compression: RecordCompression,
         mut pos: u64,
     ) -> Result<Self> {
         let mut index = Self::new();
+        let mut buf = Vec::new(); // reused across records to avoid per-record allocation
 
         loop {
             let rec_offset = pos;
@@ -147,33 +153,12 @@ impl Index {
             let total_size = 8 + record_size;
             pos += total_size;
 
-            let mut record_bytes = vec![0u8; record_size as usize];
-            reader.read_exact(&mut record_bytes)?;
+            // Read the full compressed record (must advance the file position regardless).
+            buf.resize(record_size as usize, 0);
+            reader.read_exact(&mut buf)?;
 
-            let buf = match record_compression {
-                RecordCompression::None => record_bytes,
-                RecordCompression::Zstd => {
-                    crate::compression::decompress_record_zstd(&record_bytes)?
-                }
-                RecordCompression::Zlib => {
-                    crate::compression::decompress_record_zlib(&record_bytes)?
-                }
-            };
-
-            if buf.len() < 2 {
-                return Err(SlowError::InvalidFormat(
-                    "record too short for read_id_len during index build".into(),
-                ));
-            }
-            let read_id_len = u16::from_le_bytes([buf[0], buf[1]]) as usize;
-            if buf.len() < 2 + read_id_len {
-                return Err(SlowError::InvalidFormat(
-                    "record too short for read_id during index build".into(),
-                ));
-            }
-            let read_id = std::str::from_utf8(&buf[2..2 + read_id_len])
-                .map_err(|e| SlowError::InvalidFormat(format!("read_id not valid UTF-8: {e}")))?
-                .to_string();
+            // Extract read_id with early-stop decompression -- the signal is never decoded.
+            let read_id = read_id_from_record(&buf, record_compression)?;
 
             index.entries.insert(
                 read_id,
@@ -306,6 +291,7 @@ impl Index {
     }
 
     /// Write this index to a `.blow5.idx` binary file.
+
     pub(crate) fn write_to_path(&self, path: &Path, version: (u8, u8, u8)) -> Result<()> {
         let mut file = std::fs::File::create(path)?;
 
@@ -328,4 +314,59 @@ impl Index {
 
         Ok(())
     }
+}
+
+// ── Index build helpers ───────────────────────────────────────────────────────
+
+/// Extract the read_id from a (possibly compressed) record buffer.
+///
+/// For compressed formats, decompression stops as soon as the read_id bytes
+/// are available -- the signal is never decoded.
+fn read_id_from_record(record: &[u8], compression: RecordCompression) -> Result<String> {
+    match compression {
+        RecordCompression::None => read_id_from_bytes(record),
+        RecordCompression::Zstd => {
+            let decoder = zstd::Decoder::new(record)
+                .map_err(|e| SlowError::Decompression(e.to_string()))?;
+            read_id_from_stream(decoder)
+        }
+        RecordCompression::Zlib => read_id_from_stream(ZlibDecoder::new(record)),
+    }
+}
+
+/// Read the read_id directly from an uncompressed byte slice.
+fn read_id_from_bytes(buf: &[u8]) -> Result<String> {
+    if buf.len() < 2 {
+        return Err(SlowError::InvalidFormat(
+            "record too short for read_id_len during index build".into(),
+        ));
+    }
+    let n = u16::from_le_bytes([buf[0], buf[1]]) as usize;
+    if buf.len() < 2 + n {
+        return Err(SlowError::InvalidFormat(
+            "record too short for read_id during index build".into(),
+        ));
+    }
+    std::str::from_utf8(&buf[2..2 + n])
+        .map_err(|e| SlowError::InvalidFormat(format!("read_id not valid UTF-8: {e}")))
+        .map(str::to_string)
+}
+
+/// Read the read_id from a streaming decompressor, stopping immediately after.
+///
+/// Dropping the reader here terminates decompression -- the signal bytes are
+/// never processed.
+fn read_id_from_stream<R: Read>(mut r: R) -> Result<String> {
+    let mut len_buf = [0u8; 2];
+    r.read_exact(&mut len_buf)
+        .map_err(|e| SlowError::InvalidFormat(format!("read_id_len read failed: {e}")))?;
+    let n = u16::from_le_bytes(len_buf) as usize;
+
+    let mut id_buf = vec![0u8; n];
+    r.read_exact(&mut id_buf)
+        .map_err(|e| SlowError::InvalidFormat(format!("read_id read failed: {e}")))?;
+
+    std::str::from_utf8(&id_buf)
+        .map_err(|e| SlowError::InvalidFormat(format!("read_id not valid UTF-8: {e}")))
+        .map(str::to_string)
 }
