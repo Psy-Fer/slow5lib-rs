@@ -30,8 +30,13 @@ pub(crate) fn decompress_record_zstd(bytes: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// Compress a BLOW5 record buffer using zstd at level 1 (matching the C library default).
+///
+/// Uses `zstd::bulk::compress` (single-shot) so the frame header includes the
+/// content size. The C library calls `ZSTD_compress()` which also embeds the
+/// content size; without it, `ZSTD_getFrameContentSize` returns an error and the
+/// C library refuses to decompress the record.
 pub(crate) fn compress_record_zstd(bytes: &[u8]) -> Result<Vec<u8>> {
-    zstd::encode_all(bytes, 1).map_err(|e| SlowError::Decompression(e.to_string()))
+    zstd::bulk::compress(bytes, 1).map_err(|e| SlowError::Decompression(e.to_string()))
 }
 
 /// Decompress a BLOW5 record buffer using zlib.
