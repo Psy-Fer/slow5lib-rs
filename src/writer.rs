@@ -49,6 +49,9 @@ enum WriterState {
         record_compression: RecordCompression,
         signal_compression: SignalCompression,
         aux_meta: crate::aux::AuxMeta,
+        // Reused across write() calls to avoid per-record ZSTD_CCtx alloc/free.
+        // None when record_compression is not Zstd.
+        zstd_compressor: Option<zstd::bulk::Compressor<'static>>,
     },
     Slow5 {
         inner: BufWriter<File>,
@@ -102,12 +105,21 @@ impl Slow5Writer {
         let header_bytes = build_blow5_header(&header)?;
         inner.write_all(&header_bytes)?;
 
+        let zstd_compressor = if matches!(header.record_compression, RecordCompression::Zstd) {
+            let c = zstd::bulk::Compressor::new(1)
+                .map_err(|e| SlowError::Decompression(e.to_string()))?;
+            Some(c)
+        } else {
+            None
+        };
+
         Ok(Self {
             state: WriterState::Blow5 {
                 inner,
                 record_compression: header.record_compression,
                 signal_compression: header.signal_compression,
                 aux_meta: header.aux_meta,
+                zstd_compressor,
             },
         })
     }
@@ -171,6 +183,7 @@ impl Slow5Writer {
                 record_compression,
                 signal_compression,
                 aux_meta,
+                zstd_compressor,
             } => {
                 let record_buf = encode_record(record, *signal_compression, aux_meta)?;
 
@@ -180,7 +193,10 @@ impl Slow5Writer {
                         (size.to_le_bytes(), record_buf)
                     }
                     RecordCompression::Zstd => {
-                        let compressed = crate::compression::compress_record_zstd(&record_buf)?;
+                        let compressor = zstd_compressor.as_mut().expect("zstd compressor present");
+                        let compressed = compressor
+                            .compress(&record_buf)
+                            .map_err(|e| SlowError::Decompression(e.to_string()))?;
                         let size = compressed.len() as u64;
                         (size.to_le_bytes(), compressed)
                     }
