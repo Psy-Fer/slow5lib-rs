@@ -291,7 +291,6 @@ impl Index {
     }
 
     /// Write this index to a `.blow5.idx` binary file.
-
     pub(crate) fn write_to_path(&self, path: &Path, version: (u8, u8, u8)) -> Result<()> {
         let mut file = std::fs::File::create(path)?;
 
@@ -326,8 +325,8 @@ fn read_id_from_record(record: &[u8], compression: RecordCompression) -> Result<
     match compression {
         RecordCompression::None => read_id_from_bytes(record),
         RecordCompression::Zstd => {
-            let decoder = zstd::Decoder::new(record)
-                .map_err(|e| SlowError::Decompression(e.to_string()))?;
+            let decoder =
+                zstd::Decoder::new(record).map_err(|e| SlowError::Decompression(e.to_string()))?;
             read_id_from_stream(decoder)
         }
         RecordCompression::Zlib => read_id_from_stream(ZlibDecoder::new(record)),
