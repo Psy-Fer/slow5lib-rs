@@ -29,7 +29,6 @@ pub(crate) fn decompress_record_zstd(bytes: &[u8]) -> Result<Vec<u8>> {
         .map_err(|e| SlowError::Decompression(e.to_string()))
 }
 
-
 /// Decompress a BLOW5 record buffer using zlib.
 pub(crate) fn decompress_record_zlib(bytes: &[u8]) -> Result<Vec<u8>> {
     use std::io::Read;
