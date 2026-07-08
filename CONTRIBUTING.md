@@ -32,6 +32,14 @@ cargo +nightly fuzz run svbzd_decode
 
 Corpus and artifacts live under `fuzz/corpus/` and `fuzz/artifacts/`.
 
+## Re-validating after upstream releases
+
+When `hasindu2008/slow5lib` or `slow5tools` cuts a new release, re-run `tests/c_parity.rs` against it and check for wire-format or behavioural changes before assuming continued compatibility. Note any resulting changes (new compression methods, format version bumps, field changes) in `CHANGELOG.md` and `TODO.md`, even if no code change is needed yet.
+
+## Filing bugs upstream
+
+If you suspect a bug in `hasindu2008/slow5lib` or `slow5tools` while working on this crate, verify it manually against the C tool first -- rule out a bug in this reimplementation and rule out malformed input before filing. Do not file a report based solely on an AI-generated test case or reproduction; reproduce it yourself and include the exact command line, upstream version, and a minimal input file in the report.
+
 ## Benchmarks
 
 ```bash
