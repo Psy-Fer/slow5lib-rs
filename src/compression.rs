@@ -61,6 +61,25 @@ pub(crate) fn decompress_record_zlib(bytes: &[u8]) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Compress a BLOW5 record buffer using a thread-local zstd compressor context.
+///
+/// Safe to call from multiple rayon workers concurrently -- each thread maintains
+/// its own `ZSTD_CCtx` allocated on first use and reused for every subsequent call
+/// on that thread.
+pub(crate) fn compress_record_zstd_tl(bytes: &[u8]) -> Result<Vec<u8>> {
+    thread_local! {
+        static COMP: RefCell<Option<zstd::bulk::Compressor<'static>>> =
+            const { RefCell::new(None) };
+    }
+    COMP.with(|cell| {
+        let mut opt = cell.borrow_mut();
+        let c = opt
+            .get_or_insert_with(|| zstd::bulk::Compressor::new(1).expect("zstd compressor init"));
+        c.compress(bytes)
+            .map_err(|e| SlowError::Decompression(e.to_string()))
+    })
+}
+
 /// Compress a BLOW5 record buffer using zlib at level 1 (matching C library default).
 pub(crate) fn compress_record_zlib(bytes: &[u8]) -> Result<Vec<u8>> {
     use std::io::Write;

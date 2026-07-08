@@ -17,6 +17,8 @@
 //!   --skip-par           skip parallel read benchmark
 //!   --skip-idx           skip indexed access benchmark
 //!   --skip-write         skip write benchmark
+//!   --skip-write-par     skip parallel write benchmark (rayon feature)
+//!   --skip-write-pipe    skip pipeline write benchmark (rayon feature)
 //!   --skip-c             skip all slow5tools comparisons
 //! ```
 
@@ -45,6 +47,8 @@ struct Args {
     skip_par: bool,
     skip_idx: bool,
     skip_write: bool,
+    skip_write_par: bool,
+    skip_write_pipe: bool,
     skip_c: bool,
 }
 
@@ -61,6 +65,8 @@ impl Default for Args {
             skip_par: false,
             skip_idx: false,
             skip_write: false,
+            skip_write_par: false,
+            skip_write_pipe: false,
             skip_c: false,
         }
     }
@@ -93,6 +99,8 @@ fn parse_args() -> Args {
             "--skip-par" => args.skip_par = true,
             "--skip-idx" => args.skip_idx = true,
             "--skip-write" => args.skip_write = true,
+            "--skip-write-par" => args.skip_write_par = true,
+            "--skip-write-pipe" => args.skip_write_pipe = true,
             "--skip-c" => args.skip_c = true,
             other if !other.starts_with('-') => {
                 if args.file.as_os_str().is_empty() {
@@ -117,7 +125,7 @@ fn parse_args() -> Args {
         eprintln!("  --n-indexed N        reads for indexed benchmark  [10000]");
         eprintln!("  --n-write N          reads for write benchmark  [10000]");
         eprintln!(
-            "  --skip-correct / --skip-seq / --skip-par / --skip-idx / --skip-write / --skip-c"
+            "  --skip-correct / --skip-seq / --skip-par / --skip-idx / --skip-write / --skip-write-par / --skip-write-pipe / --skip-c"
         );
         std::process::exit(1);
     }
@@ -539,6 +547,132 @@ fn run_write(args: &Args, ids: &[String], have_c: bool) {
     }
 }
 
+#[cfg(feature = "rayon")]
+fn run_write_par(args: &Args, ids: &[String]) {
+    println!(
+        "\nParallel write benchmark -- {} reads, zstd + SVB-ZD",
+        ids.len()
+    );
+    println!("  Pre-load records via indexed reads, then time compression + I/O only");
+    println!("  Sequential write uses the same pre-loaded records (isolates compression cost)");
+    separator();
+
+    let src_reader = Slow5IndexedReader::open(&args.file).expect("open indexed for write-par");
+    let records: Vec<Record> = ids
+        .iter()
+        .map(|id| {
+            src_reader
+                .get(id)
+                .unwrap_or_else(|e| panic!("write_par get {id}: {e}"))
+        })
+        .collect();
+
+    // Sequential baseline on the same pre-loaded records
+    let tmp_seq = "/tmp/harness_write_par_seq.blow5";
+    let mut writer = Slow5Writer::create(tmp_seq, blow5_header()).expect("create seq output");
+    let t0 = Instant::now();
+    for rec in &records {
+        writer.write(rec).expect("write seq");
+    }
+    writer.finish().expect("finish seq");
+    let seq_dur = t0.elapsed();
+    let seq_bytes = fs::metadata(tmp_seq).map(|m| m.len()).unwrap_or(0);
+    row(
+        "Rust sequential  ",
+        records.len() as u64,
+        seq_bytes,
+        seq_dur,
+        "",
+    );
+
+    // Parallel write
+    let tmp_par = "/tmp/harness_write_par.blow5";
+    let mut writer = Slow5Writer::create(tmp_par, blow5_header()).expect("create par output");
+    let t0 = Instant::now();
+    writer.write_all_par(&records).expect("write_all_par");
+    writer.finish().expect("finish par");
+    let par_dur = t0.elapsed();
+    let par_bytes = fs::metadata(tmp_par).map(|m| m.len()).unwrap_or(0);
+    row(
+        "Rust parallel    ",
+        records.len() as u64,
+        par_bytes,
+        par_dur,
+        "",
+    );
+
+    let ratio = seq_dur.as_secs_f64() / par_dur.as_secs_f64();
+    println!("  Speedup (seq/par): {ratio:.2}x");
+}
+
+#[cfg(feature = "rayon")]
+fn run_write_pipeline(args: &Args, ids: &[String], have_c: bool) {
+    use rayon::prelude::*;
+    use slow5lib::writer::ParallelSlow5Writer;
+
+    let n_threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+
+    println!("\nPipeline write -- {} reads, zstd + SVB-ZD", ids.len());
+    println!("  Rayon workers: parallel indexed pread + compress across {n_threads} threads");
+    println!("  Background thread: sequential I/O, overlaps with compression");
+    separator();
+
+    let id_list = "/tmp/harness_write_ids.txt";
+    write_id_list(ids, id_list);
+
+    // Rust: parallel pipeline
+    let tmp_rust = "/tmp/harness_write_pipeline_rust.blow5";
+    let src_reader = Slow5IndexedReader::open(&args.file).expect("open indexed for pipeline write");
+    let par_writer = ParallelSlow5Writer::create(tmp_rust, blow5_header(), n_threads * 4)
+        .expect("create pipeline writer");
+    let write_handle = par_writer.write_handle();
+
+    let t0 = Instant::now();
+    ids.par_iter().for_each(|id| {
+        let rec = src_reader
+            .get(id)
+            .unwrap_or_else(|e| panic!("pipeline get {id}: {e}"));
+        write_handle.write(&rec).expect("pipeline write");
+    });
+    drop(write_handle);
+    par_writer.finish().expect("pipeline finish");
+    let rust_dur = t0.elapsed();
+
+    let rust_bytes = fs::metadata(tmp_rust).map(|m| m.len()).unwrap_or(0);
+    row("Rust pipeline", ids.len() as u64, rust_bytes, rust_dur, "");
+
+    if have_c {
+        // Compare against slow5tools get using the same thread count
+        let n_str = n_threads.to_string();
+        let tmp_st = "/tmp/harness_write_pipeline_st.blow5";
+        let t0 = Instant::now();
+        let status = Command::new(&args.slow5tools)
+            .args([
+                "get", "--to", "blow5", "-c", "zstd", "-s", "svb-zd", "-t", &n_str, "-l", id_list,
+                "-o", tmp_st,
+            ])
+            .arg(&args.file)
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("spawn slow5tools get for pipeline bench");
+        let st_dur = t0.elapsed();
+        if status.success() {
+            let st_bytes = fs::metadata(tmp_st).map(|m| m.len()).unwrap_or(0);
+            row(
+                &format!("slow5tools get -t {n_threads}"),
+                ids.len() as u64,
+                st_bytes,
+                st_dur,
+                "",
+            );
+            let ratio = st_dur.as_secs_f64() / rust_dur.as_secs_f64();
+            println!("  Ratio (st/rust): {ratio:.2}x");
+        }
+    }
+}
+
 fn blow5_header() -> Header {
     Header {
         version: (0, 2, 0),
@@ -612,6 +746,24 @@ fn main() {
 
     if !args.skip_write {
         run_write(&args, &write_ids, have_c);
+    }
+
+    #[cfg(feature = "rayon")]
+    if !args.skip_write_par {
+        run_write_par(&args, &write_ids);
+    }
+    #[cfg(not(feature = "rayon"))]
+    if !args.skip_write_par {
+        println!("\nParallel write: compile with --features rayon to enable");
+    }
+
+    #[cfg(feature = "rayon")]
+    if !args.skip_write_pipe {
+        run_write_pipeline(&args, &write_ids, have_c);
+    }
+    #[cfg(not(feature = "rayon"))]
+    if !args.skip_write_pipe {
+        println!("\nPipeline write: compile with --features rayon to enable");
     }
 
     println!();

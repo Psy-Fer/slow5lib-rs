@@ -1,7 +1,10 @@
 use std::collections::BTreeSet;
 use std::fs::File;
-use std::io::{BufWriter, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::Path;
+use std::sync::{Arc, mpsc};
+
+const BUF_SIZE: usize = 512 * 1024;
 
 use crate::Result;
 use crate::error::SlowError;
@@ -100,7 +103,7 @@ impl Slow5Writer {
 
     fn create_blow5(path: &Path, header: Header) -> Result<Self> {
         let file = File::create(path)?;
-        let mut inner = BufWriter::new(file);
+        let mut inner = BufWriter::with_capacity(BUF_SIZE, file);
 
         let header_bytes = build_blow5_header(&header)?;
         inner.write_all(&header_bytes)?;
@@ -126,7 +129,7 @@ impl Slow5Writer {
 
     fn create_slow5(path: &Path, header: Header) -> Result<Self> {
         let file = File::create(path)?;
-        let mut inner = BufWriter::new(file);
+        let mut inner = BufWriter::with_capacity(BUF_SIZE, file);
 
         crate::slow5::write_header(&mut inner, &header)?;
 
@@ -217,6 +220,85 @@ impl Slow5Writer {
         }
     }
 
+    /// Compress and write a batch of records in parallel, then flush sequentially.
+    ///
+    /// All records are encoded and compressed concurrently across the rayon thread pool.
+    /// The compressed payloads are then written to disk in order on the calling thread.
+    /// Compression and I/O are not overlapped -- for that, see the manual `records_raw` pattern.
+    ///
+    /// For SLOW5 text files, this falls back to sequential `write()` calls since there
+    /// is no signal compression to parallelize.
+    ///
+    /// Requires the `rayon` feature.
+    ///
+    /// # Examples
+    ///
+    /// ```no_run
+    /// use slow5lib::{Slow5Writer, record::Record};
+    /// use slow5lib::header::{Header, RecordCompression, SignalCompression, ReadGroup};
+    /// use slow5lib::aux::AuxMeta;
+    /// use std::collections::HashMap;
+    ///
+    /// # fn example() -> slow5lib::Result<()> {
+    /// let header = Header {
+    ///     version: (0, 2, 0),
+    ///     num_read_groups: 1,
+    ///     record_compression: RecordCompression::Zstd,
+    ///     signal_compression: SignalCompression::SvbZd,
+    ///     read_groups: vec![ReadGroup::default()],
+    ///     aux_meta: AuxMeta::default(),
+    /// };
+    /// let mut writer = Slow5Writer::create("out.blow5", header)?;
+    ///
+    /// let records: Vec<Record> = Vec::new(); // normally populated from a reader
+    /// writer.write_all_par(&records)?;
+    /// writer.finish()?;
+    /// # Ok(()) }
+    /// ```
+    #[cfg(feature = "rayon")]
+    pub fn write_all_par(&mut self, records: &[Record]) -> Result<()> {
+        use rayon::prelude::*;
+
+        // SLOW5 text -- no record compression, fall back to sequential
+        if matches!(self.state, WriterState::Slow5 { .. }) {
+            for record in records {
+                self.write(record)?;
+            }
+            return Ok(());
+        }
+
+        // Extract parameters; releases the immutable borrow before the mutable write below
+        let (rc, sc, am) = match &self.state {
+            WriterState::Blow5 {
+                record_compression,
+                signal_compression,
+                aux_meta,
+                ..
+            } => (*record_compression, *signal_compression, aux_meta.clone()),
+            WriterState::Slow5 { .. } => unreachable!(),
+        };
+
+        // Parallel: encode + compress
+        let chunks: Vec<Result<(u64, Vec<u8>)>> = records
+            .par_iter()
+            .map(|record| {
+                let record_buf = encode_record(record, sc, &am)?;
+                compress_chunk(&record_buf, rc)
+            })
+            .collect();
+
+        // Sequential: write to file in order
+        let WriterState::Blow5 { inner, .. } = &mut self.state else {
+            unreachable!()
+        };
+        for chunk in chunks {
+            let (size, payload) = chunk?;
+            inner.write_all(&size.to_le_bytes())?;
+            inner.write_all(&payload)?;
+        }
+        Ok(())
+    }
+
     /// Write the EOF marker (BLOW5) or flush (SLOW5) and close the file.
     ///
     /// Consumes `self` so the writer cannot be used after finishing.
@@ -248,6 +330,214 @@ impl Slow5Writer {
                 inner.flush().map_err(SlowError::Io)
             }
             WriterState::Slow5 { mut inner, .. } => inner.flush().map_err(SlowError::Io),
+        }
+    }
+}
+
+// ── ParallelSlow5Writer ───────────────────────────────────────────────────────
+
+/// Cloneable write handle for [`ParallelSlow5Writer`].
+///
+/// Obtain one from [`ParallelSlow5Writer::write_handle`] and clone it for each
+/// rayon worker (or any thread). Calling `write()` compresses on the calling thread
+/// and enqueues the payload for the background I/O thread. Blocks under backpressure.
+///
+/// Drop all handles before calling [`ParallelSlow5Writer::finish`].
+///
+/// # Examples
+///
+/// ```no_run
+/// use slow5lib::{Slow5WriteHandle, writer::ParallelSlow5Writer};
+/// use slow5lib::header::{Header, RecordCompression, SignalCompression, ReadGroup};
+/// use slow5lib::aux::AuxMeta;
+///
+/// # fn example() -> slow5lib::Result<()> {
+/// let header = Header {
+///     version: (0, 2, 0),
+///     num_read_groups: 1,
+///     record_compression: RecordCompression::Zstd,
+///     signal_compression: SignalCompression::SvbZd,
+///     read_groups: vec![ReadGroup::default()],
+///     aux_meta: AuxMeta::default(),
+/// };
+/// let par_writer = ParallelSlow5Writer::create("out.blow5", header, 32)?;
+/// let handle = par_writer.write_handle();
+/// // handle.write(&rec)?;
+/// drop(handle);
+/// par_writer.finish()?;
+/// # Ok(()) }
+/// ```
+#[derive(Clone)]
+pub struct Slow5WriteHandle {
+    tx: mpsc::SyncSender<(u64, Vec<u8>)>,
+    record_compression: RecordCompression,
+    signal_compression: SignalCompression,
+    aux_meta: Arc<crate::aux::AuxMeta>,
+}
+
+impl Slow5WriteHandle {
+    /// Encode and compress `record` on the calling thread, then enqueue for writing.
+    ///
+    /// Blocks when the internal channel is full (backpressure from the I/O thread).
+    /// Returns an error if the background writer thread has exited unexpectedly.
+    pub fn write(&self, record: &crate::record::Record) -> Result<()> {
+        let buf = encode_record(record, self.signal_compression, &self.aux_meta)?;
+        let (size, payload) = compress_chunk(&buf, self.record_compression)?;
+        self.tx.send((size, payload)).map_err(|_| {
+            SlowError::Io(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "writer thread has exited",
+            ))
+        })
+    }
+}
+
+/// BLOW5 writer backed by a dedicated background I/O thread.
+///
+/// Rayon workers (or any threads) call `write()` on a cloned [`Slow5WriteHandle`] --
+/// compression happens on the calling thread in parallel. The background thread does
+/// all sequential file I/O, overlapping with compression work.
+///
+/// Records are written in the order they arrive at the background thread, which is
+/// non-deterministic under parallel use. The BLOW5 format is order-independent; the
+/// sidecar index provides random access regardless of record order.
+///
+/// # Usage pattern
+///
+/// ```no_run
+/// use slow5lib::writer::ParallelSlow5Writer;
+/// use slow5lib::header::{Header, RecordCompression, SignalCompression, ReadGroup};
+/// use slow5lib::aux::AuxMeta;
+///
+/// # fn example() -> slow5lib::Result<()> {
+/// let header = Header {
+///     version: (0, 2, 0),
+///     num_read_groups: 1,
+///     record_compression: RecordCompression::Zstd,
+///     signal_compression: SignalCompression::SvbZd,
+///     read_groups: vec![ReadGroup::default()],
+///     aux_meta: AuxMeta::default(),
+/// };
+/// let n_threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
+/// let par_writer = ParallelSlow5Writer::create("out.blow5", header, n_threads * 4)?;
+/// let handle = par_writer.write_handle();
+///
+/// // rayon::prelude::*;
+/// // ids.par_iter().for_each(|id| {
+/// //     handle.write(&reader.get(id).unwrap()).unwrap();
+/// // });
+///
+/// drop(handle);       // signal EOF -- all senders must be dropped before finish()
+/// par_writer.finish() // join background thread, propagate any I/O error
+/// # }
+/// ```
+pub struct ParallelSlow5Writer {
+    tx: Option<mpsc::SyncSender<(u64, Vec<u8>)>>,
+    handle: Option<std::thread::JoinHandle<Result<()>>>,
+    record_compression: RecordCompression,
+    signal_compression: SignalCompression,
+    aux_meta: Arc<crate::aux::AuxMeta>,
+}
+
+impl ParallelSlow5Writer {
+    /// Create a BLOW5 file and spawn the background writer thread.
+    ///
+    /// Only `.blow5` files are supported; returns an error for `.slow5` paths.
+    ///
+    /// `channel_cap` is the maximum number of compressed payloads buffered between
+    /// compression threads and the writer thread. A value of `num_threads * 4` is a
+    /// reasonable default. Larger values consume more memory; smaller values add
+    /// backpressure earlier.
+    pub fn create(path: impl AsRef<Path>, header: Header, channel_cap: usize) -> Result<Self> {
+        let path = path.as_ref();
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if ext != "blow5" {
+            return Err(SlowError::InvalidFormat(
+                "ParallelSlow5Writer only supports .blow5 files".into(),
+            ));
+        }
+
+        let file = File::create(path)?;
+        let mut inner = BufWriter::with_capacity(BUF_SIZE, file);
+        let header_bytes = build_blow5_header(&header)?;
+        inner.write_all(&header_bytes)?;
+
+        let record_compression = header.record_compression;
+        let signal_compression = header.signal_compression;
+        let aux_meta = Arc::new(header.aux_meta);
+
+        let (tx, rx) = mpsc::sync_channel::<(u64, Vec<u8>)>(channel_cap);
+
+        let handle = std::thread::spawn(move || -> Result<()> {
+            for (size, payload) in rx {
+                inner
+                    .write_all(&size.to_le_bytes())
+                    .map_err(SlowError::Io)?;
+                inner.write_all(&payload).map_err(SlowError::Io)?;
+            }
+            inner
+                .write_all(crate::blow5::EOF_MARKER)
+                .map_err(SlowError::Io)?;
+            inner.flush().map_err(SlowError::Io)
+        });
+
+        Ok(Self {
+            tx: Some(tx),
+            handle: Some(handle),
+            record_compression,
+            signal_compression,
+            aux_meta,
+        })
+    }
+
+    /// Return a cloneable handle for submitting records from worker threads.
+    ///
+    /// Clone the handle once per rayon worker (or thread). All clones must be
+    /// dropped before calling `finish()`.
+    pub fn write_handle(&self) -> Slow5WriteHandle {
+        Slow5WriteHandle {
+            tx: self.tx.as_ref().expect("writer already finished").clone(),
+            record_compression: self.record_compression,
+            signal_compression: self.signal_compression,
+            aux_meta: Arc::clone(&self.aux_meta),
+        }
+    }
+
+    /// Close the channel and join the background thread, returning any I/O error.
+    ///
+    /// **All `Slow5WriteHandle` clones must be dropped before calling this.**
+    /// If any handle is still live, the background thread will keep waiting for
+    /// records and this call will block indefinitely.
+    pub fn finish(mut self) -> Result<()> {
+        drop(self.tx.take());
+        let h = self.handle.take().expect("writer already finished");
+        match h.join() {
+            Ok(result) => result,
+            Err(_) => Err(SlowError::Io(io::Error::other("writer thread panicked"))),
+        }
+    }
+}
+
+impl Drop for ParallelSlow5Writer {
+    fn drop(&mut self) {
+        drop(self.tx.take());
+        if let Some(h) = self.handle.take() {
+            let _ = h.join();
+        }
+    }
+}
+
+/// Compress one encoded record buffer and return `(compressed_size, payload)`.
+fn compress_chunk(buf: &[u8], rc: RecordCompression) -> Result<(u64, Vec<u8>)> {
+    match rc {
+        RecordCompression::None => Ok((buf.len() as u64, buf.to_vec())),
+        RecordCompression::Zstd => {
+            let c = crate::compression::compress_record_zstd_tl(buf)?;
+            Ok((c.len() as u64, c))
+        }
+        RecordCompression::Zlib => {
+            let c = crate::compression::compress_record_zlib(buf)?;
+            Ok((c.len() as u64, c))
         }
     }
 }

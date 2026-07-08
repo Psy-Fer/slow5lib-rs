@@ -71,6 +71,32 @@
 //! }
 //! ```
 //!
+//! ## Parallel write (batch)
+//!
+//! Compress a batch of records across the rayon thread pool, then write sequentially.
+//! Requires `features = ["rayon"]` in your `Cargo.toml`.
+//!
+//! ```ignore
+//! use slow5lib::{Slow5Writer, Result};
+//! use slow5lib::header::{Header, RecordCompression, SignalCompression, ReadGroup};
+//! use slow5lib::aux::AuxMeta;
+//!
+//! fn main() -> Result<()> {
+//!     let header = Header {
+//!         version: (0, 2, 0),
+//!         num_read_groups: 1,
+//!         record_compression: RecordCompression::Zstd,
+//!         signal_compression: SignalCompression::SvbZd,
+//!         read_groups: vec![ReadGroup::default()],
+//!         aux_meta: AuxMeta::default(),
+//!     };
+//!     let records = vec![]; // normally populated from a reader
+//!     let mut writer = Slow5Writer::create("out.blow5", header)?;
+//!     writer.write_all_par(&records)?;
+//!     writer.finish()
+//! }
+//! ```
+//!
 //! ## Parallel decompression
 //!
 //! Reads all compressed records in one sequential I/O pass, then decompresses
@@ -97,7 +123,9 @@
 //! |------|---------|
 //! | [`Slow5Reader`] | Sequential reading (SLOW5 and BLOW5) |
 //! | [`Slow5IndexedReader`] | Random access by read id (BLOW5) |
-//! | [`Slow5Writer`] | Write SLOW5 or BLOW5 files |
+//! | [`Slow5Writer`] | Write SLOW5 or BLOW5 files sequentially |
+//! | [`ParallelSlow5Writer`] | BLOW5 writer with background I/O thread |
+//! | [`Slow5WriteHandle`] | Cloneable write handle for `ParallelSlow5Writer` |
 //! | [`Record`] | Fully decoded record with raw signal |
 //! | [`RawRecord`] | Compressed record bytes; call `decompress()` to get a `Record` |
 //! | [`Header`] | File-level metadata and compression settings |
@@ -122,4 +150,4 @@ pub use index::Index;
 pub use indexed_reader::Slow5IndexedReader;
 pub use reader::Slow5Reader;
 pub use record::{RawRecord, Record};
-pub use writer::Slow5Writer;
+pub use writer::{ParallelSlow5Writer, Slow5WriteHandle, Slow5Writer};

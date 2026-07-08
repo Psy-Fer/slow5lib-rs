@@ -2,6 +2,8 @@ use std::fs::File;
 use std::io::{BufReader, Seek, SeekFrom};
 use std::path::Path;
 
+const BUF_SIZE: usize = 512 * 1024;
+
 use crate::Result;
 use crate::error::SlowError;
 use crate::header::{Header, RecordCompression};
@@ -83,7 +85,7 @@ impl Slow5IndexedReader {
     }
 
     fn open_blow5(path: &Path) -> Result<Self> {
-        let mut buf_reader = BufReader::new(File::open(path)?);
+        let mut buf_reader = BufReader::with_capacity(BUF_SIZE, File::open(path)?);
         let header = crate::blow5::parse_header(&mut buf_reader)?;
         let start_rec_offset = buf_reader.stream_position().map_err(SlowError::Io)?;
         let mut file = buf_reader.into_inner();
@@ -95,8 +97,10 @@ impl Slow5IndexedReader {
         } else {
             file.seek(SeekFrom::Start(start_rec_offset))
                 .map_err(SlowError::Io)?;
-            let index =
-                Index::build_from_reader(&mut file, header.record_compression, start_rec_offset)?;
+            let index = {
+                let mut scan = BufReader::with_capacity(BUF_SIZE, &mut file);
+                Index::build_from_reader(&mut scan, header.record_compression, start_rec_offset)?
+            };
             if let Err(e) = index.write_to_path(&idx_path, header.version) {
                 eprintln!("slow5lib: warning: failed to write index to {idx_path:?}: {e}");
             }
@@ -112,7 +116,7 @@ impl Slow5IndexedReader {
     }
 
     fn open_slow5(path: &Path) -> Result<Self> {
-        let mut buf_reader = BufReader::new(File::open(path)?);
+        let mut buf_reader = BufReader::with_capacity(BUF_SIZE, File::open(path)?);
         let (header, col_idx) = crate::slow5::parse_header(&mut buf_reader)?;
         let start_rec_offset = buf_reader.stream_position().map_err(SlowError::Io)?;
         let mut file = buf_reader.into_inner();
@@ -125,7 +129,7 @@ impl Slow5IndexedReader {
             file.seek(SeekFrom::Start(start_rec_offset))
                 .map_err(SlowError::Io)?;
             let index = {
-                let mut scan = BufReader::new(&mut file);
+                let mut scan = BufReader::with_capacity(BUF_SIZE, &mut file);
                 Index::build_from_slow5_reader(&mut scan, start_rec_offset)?
             };
             if let Err(e) = index.write_to_path(&idx_path, header.version) {

@@ -3,6 +3,8 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek};
 use std::path::Path;
 
+const BUF_SIZE: usize = 512 * 1024;
+
 use crate::Result;
 use crate::aux::AuxMeta;
 use crate::error::SlowError;
@@ -74,7 +76,7 @@ impl Slow5Reader {
 
     fn open_blow5(path: &Path) -> Result<Self> {
         let file = File::open(path)?;
-        let mut inner = BufReader::new(file);
+        let mut inner = BufReader::with_capacity(BUF_SIZE, file);
         let header = crate::blow5::parse_header(&mut inner)?;
         let start_rec_offset = inner.stream_position().map_err(SlowError::Io)?;
         let record_compression = header.record_compression;
@@ -93,7 +95,7 @@ impl Slow5Reader {
 
     fn open_slow5(path: &Path) -> Result<Self> {
         let file = File::open(path)?;
-        let mut inner = BufReader::new(file);
+        let mut inner = BufReader::with_capacity(BUF_SIZE, file);
         let (header, col_idx) = crate::slow5::parse_header(&mut inner)?;
         Ok(Self {
             header,
@@ -204,12 +206,11 @@ impl Slow5Reader {
     /// });
     /// # Ok(()) }
     /// ```
-    pub fn par_records(
-        &mut self,
-    ) -> impl rayon::iter::ParallelIterator<Item = Result<Record>> {
+    pub fn par_records(&mut self) -> impl rayon::iter::ParallelIterator<Item = Result<Record>> {
         use rayon::iter::{IntoParallelIterator, ParallelIterator};
         let raw: Vec<Result<RawRecord>> = self.records_raw().collect();
-        raw.into_par_iter().map(|r| r.and_then(RawRecord::decompress))
+        raw.into_par_iter()
+            .map(|r| r.and_then(RawRecord::decompress))
     }
 }
 
