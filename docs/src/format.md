@@ -43,7 +43,7 @@ A BLOW5 file has three sections: a fixed-size binary header, an ASCII header sec
 | 6 | 1 | Minor version |
 | 7 | 1 | Patch version |
 | 8 | 1 | Record compression byte (0=None, 1=Zlib, 2=Zstd) |
-| 9 | 1 | Signal compression byte (0=None, 1=SvbZd) -- version >= 0.2.0 |
+| 9 | 1 | Signal compression byte (0=None, 1=SvbZd, 2=ExZd) -- version >= 0.2.0 |
 | 10 | 4 | ASCII header length (u32 LE) |
 | 14 | 1 | Reserved |
 
@@ -60,7 +60,7 @@ Each record frame:
 | 8 bytes | Record size (u64 LE) -- byte count of the compressed record payload |
 | N bytes | Compressed record payload |
 
-The payload, after decompression, contains all primary and auxiliary fields in a binary layout. Signal bytes come at the end; for SVB-ZD, this is `[n: u32 le][SVB data...]`.
+The payload, after decompression, contains all primary and auxiliary fields in a binary layout. Signal bytes come at the end; for SVB-ZD, this is `[n: u32 le][SVB data...]`. For ex-zd, the signal bytes are a self-describing frame with no separate length prefix: `[version: u8][nin: u64 le][q: u8][ex-zd payload...]`.
 
 ### EOF marker
 

@@ -639,6 +639,7 @@ fn build_blow5_header(header: &Header) -> Result<Vec<u8>> {
 ///
 /// For `SignalCompression::None`: `len_raw_signal` = sample count; signal bytes = i16 LE samples.
 /// For `SignalCompression::SvbZd`: `len_raw_signal` = byte count of SVB-ZD data; signal bytes = compressed.
+/// For `SignalCompression::ExZd`: `len_raw_signal` = byte count of the ex-zd frame; signal bytes = compressed.
 fn encode_record(
     record: &Record,
     signal_compression: SignalCompression,
@@ -674,6 +675,12 @@ fn encode_record(
         }
         SignalCompression::SvbZd => {
             let compressed = crate::compression::compress_signal_svb_zd(&record.raw_signal)?;
+            let byte_count = compressed.len() as u64;
+            buf.extend_from_slice(&byte_count.to_le_bytes());
+            buf.extend_from_slice(&compressed);
+        }
+        SignalCompression::ExZd => {
+            let compressed = crate::compression::compress_signal_ex_zd(&record.raw_signal)?;
             let byte_count = compressed.len() as u64;
             buf.extend_from_slice(&byte_count.to_le_bytes());
             buf.extend_from_slice(&compressed);

@@ -17,7 +17,7 @@ Read and write **SLOW5** (text) and **BLOW5** (binary) files containing Oxford N
 SLOW5 and BLOW5 are file formats for storing raw Oxford Nanopore sequencing signal data, developed by [Hasindu Gamaarachchi](https://github.com/hasindu2008) as a simpler, more performant alternative to FAST5/POD5.
 
 - **SLOW5** is a tab-separated text format, human-readable and easy to process with standard tools.
-- **BLOW5** is the binary equivalent: same information, significantly smaller files and faster I/O. Records can be block-compressed with zstd or zlib, and the raw signal is compressed with SVB-ZD (StreamVByte + delta + zigzag).
+- **BLOW5** is the binary equivalent: same information, significantly smaller files and faster I/O. Records can be block-compressed with zstd or zlib, and the raw signal is compressed with SVB-ZD (StreamVByte + delta + zigzag) or ex-zd (quantize-trailing-shift + zigzag-delta + patched exceptions).
 
 Both formats store one record per sequencing read, with primary fields (`read_id`, `raw_signal`, calibration parameters) and optional auxiliary fields for per-read metadata.
 
@@ -157,12 +157,15 @@ fn main() -> Result<()> {
 |---|---|---|
 | None | None | Uncompressed; byte-identical to C library |
 | None | SVB-ZD | StreamVByte + delta + zigzag; byte-identical to C library |
+| None | ex-zd | Quantize-shift + zigzag-delta + patched exceptions; byte-identical to C library |
 | Zstd | SVB-ZD | Recommended default; smallest files, fastest random access |
+| Zstd | ex-zd | Alternative signal codec; compression relative to SVB-ZD depends on the data |
 | Zstd | None | |
 | Zlib | SVB-ZD | Compatible with tools that do not support Zstd |
+| Zlib | ex-zd | |
 | Zlib | None | |
 
-SVB-ZD signal compression uses the [`svb`](https://crates.io/crates/svb) crate with SIMD-accelerated encode/decode (AVX2, SSSE3, NEON).
+SVB-ZD and ex-zd signal compression use the [`svb`](https://crates.io/crates/svb) crate with SIMD-accelerated encode/decode (AVX2, SSSE3, NEON).
 
 ## Design notes
 
@@ -171,6 +174,20 @@ SVB-ZD signal compression uses the [`svb`](https://crates.io/crates/svb) crate w
 **Two reader types reflect two access patterns.** `Slow5Reader` is a sequential cursor (not `Sync`). `Slow5IndexedReader` holds a `File` for `read_at` and is `Send + Sync` -- multiple threads can call `get()` concurrently with no locking.
 
 **Decompression is separated from I/O.** `records_raw()` yields `RawRecord` values (compressed bytes, no CPU work). `RawRecord::decompress()` pays the CPU cost. Splitting the two lets rayon's `par_bridge()` decompress in parallel while disk reads stay sequential.
+
+## Known limitations
+
+- **Windows is not in CI.** The indexed reader uses Unix `read_at` (`FileExt::read_at`); a Windows equivalent (`seek_read`) has not been wired in. WSL and Git Bash both expose Unix `read_at` and are unaffected.
+- **Parity testing covers one dataset.** Byte-identical and value-level parity is validated against a single author-supplied BLOW5 file and against `slow5tools` committed fixtures; it has not yet been validated across multiple organisms, sequencing platforms, or library preps.
+
+## Validation
+
+Wire-compatibility is validated two ways:
+
+- `tests/parity.rs` compares Rust writer output against reference files committed to the repo, generated with `slow5tools` v1.3.0 (v1.4.0 for the ex-zd fixtures, since ex-zd support was added upstream after v1.3.0).
+- `tests/c_parity.rs` runs live against whatever `slow5tools` build is on `PATH` at test time (skips automatically if absent).
+
+If you re-validate against a different upstream version and find a wire-format or behavioural difference, please open an issue -- see [CONTRIBUTING.md](CONTRIBUTING.md) for the policy on re-validating after upstream releases.
 
 ## Acknowledgements
 

@@ -8,10 +8,15 @@
 /// library version are byte-compared:
 ///   - RecordCompression::None + SignalCompression::None
 ///   - RecordCompression::None + SignalCompression::SvbZd
+///   - RecordCompression::None + SignalCompression::ExZd
 ///
 /// Zstd and zlib compressed variants are verified by reading back with the Rust
 /// reader and confirming the values are correct (not byte-for-byte, since
 /// compressed output can vary across library versions).
+///
+/// `ref_none_exzd.blow5` and `ref_zstd_exzd.blow5` were generated with
+/// slow5tools v1.4.0 (the first release with ex-zd support; v1.3.0 predates it),
+/// unlike the other reference files above which are v1.3.0.
 use slow5lib::aux::AuxMeta;
 use slow5lib::header::{Header, ReadGroup, RecordCompression, SignalCompression};
 use slow5lib::{Slow5Reader, Slow5Writer};
@@ -21,6 +26,8 @@ const REF_NONE_NONE: &str = "tests/data/parity/ref_none_none.blow5";
 const REF_NONE_SVBZD: &str = "tests/data/parity/ref_none_svbzd.blow5";
 const REF_ZSTD_SVBZD: &str = "tests/data/parity/ref_zstd_svbzd.blow5";
 const REF_ZLIB_NONE: &str = "tests/data/parity/ref_zlib_none.blow5";
+const REF_NONE_EXZD: &str = "tests/data/parity/ref_none_exzd.blow5";
+const REF_ZSTD_EXZD: &str = "tests/data/parity/ref_zstd_exzd.blow5";
 
 fn parity_header(rec: RecordCompression, sig: SignalCompression) -> Header {
     Header {
@@ -106,6 +113,28 @@ fn parity_none_svbzd() {
     );
 }
 
+#[test]
+fn parity_none_exzd() {
+    let tmp = "/tmp/slow5lib_parity_none_exzd.blow5";
+    let records = read_all_records(PARITY_INPUT);
+    write_records(
+        tmp,
+        &records,
+        RecordCompression::None,
+        SignalCompression::ExZd,
+    );
+
+    let got = std::fs::read(tmp).expect("read rust output");
+    let want = std::fs::read(REF_NONE_EXZD).expect("read reference");
+    assert_eq!(
+        got,
+        want,
+        "none+exzd output differs from slow5tools reference ({} bytes vs {} bytes)",
+        got.len(),
+        want.len()
+    );
+}
+
 // ── Value-level parity (compressed combinations) ─────────────────────────────
 //
 // Compressed bytes may differ across library versions so we verify that:
@@ -166,6 +195,19 @@ fn parity_zstd_svbzd() {
 }
 
 #[test]
+fn parity_zstd_exzd() {
+    let tmp = "/tmp/slow5lib_parity_zstd_exzd.blow5";
+    let records = read_all_records(PARITY_INPUT);
+    write_records(
+        tmp,
+        &records,
+        RecordCompression::Zstd,
+        SignalCompression::ExZd,
+    );
+    check_parity_values(tmp, REF_ZSTD_EXZD);
+}
+
+#[test]
 fn parity_zlib_none() {
     let tmp = "/tmp/slow5lib_parity_zlib_none.blow5";
     let records = read_all_records(PARITY_INPUT);
@@ -219,6 +261,28 @@ fn parity_ref_zstd_svbzd_readable() {
 fn parity_ref_zlib_none_readable() {
     let source = read_all_records(PARITY_INPUT);
     let from_ref = read_all_records(REF_ZLIB_NONE);
+    assert_eq!(from_ref.len(), source.len());
+    for (i, (got, want)) in from_ref.iter().zip(source.iter()).enumerate() {
+        assert_eq!(got.read_id, want.read_id, "record {i}");
+        assert_eq!(got.raw_signal, want.raw_signal, "record {i}");
+    }
+}
+
+#[test]
+fn parity_ref_none_exzd_readable() {
+    let source = read_all_records(PARITY_INPUT);
+    let from_ref = read_all_records(REF_NONE_EXZD);
+    assert_eq!(from_ref.len(), source.len());
+    for (i, (got, want)) in from_ref.iter().zip(source.iter()).enumerate() {
+        assert_eq!(got.read_id, want.read_id, "record {i}");
+        assert_eq!(got.raw_signal, want.raw_signal, "record {i}");
+    }
+}
+
+#[test]
+fn parity_ref_zstd_exzd_readable() {
+    let source = read_all_records(PARITY_INPUT);
+    let from_ref = read_all_records(REF_ZSTD_EXZD);
     assert_eq!(from_ref.len(), source.len());
     for (i, (got, want)) in from_ref.iter().zip(source.iter()).enumerate() {
         assert_eq!(got.read_id, want.read_id, "record {i}");

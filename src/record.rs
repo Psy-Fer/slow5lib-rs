@@ -36,6 +36,8 @@ pub struct RawRecord {
     /// For `SignalCompression::None`: little-endian i16 samples packed tightly.
     /// For `SignalCompression::SvbZd`: a 4-byte element-count prefix followed by
     /// U32Classic-encoded zigzag-delta data.
+    /// For `SignalCompression::ExZd`: svb's self-describing ex-zd frame (no
+    /// separate length prefix; the sample count is embedded in the frame).
     pub(crate) signal_bytes: Vec<u8>,
     pub(crate) signal_compression: SignalCompression,
     /// Auxiliary field values in header schema order.
@@ -46,7 +48,9 @@ impl RawRecord {
     /// Decompress the raw signal, returning a fully decoded [`Record`].
     ///
     /// For SvbZd: reverse zigzag-delta decode on u32 values, then U32Classic
-    /// decode, then truncate to i16. For uncompressed: reinterpret bytes as i16.
+    /// decode, then truncate to i16. For ExZd: reverse the patched/exception
+    /// decode, zigzag-delta decode, then undo the qts shift. For uncompressed:
+    /// reinterpret bytes as i16.
     ///
     /// This is the CPU-bound half of reading a BLOW5 record.
     ///

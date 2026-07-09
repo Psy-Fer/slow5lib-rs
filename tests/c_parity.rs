@@ -373,6 +373,108 @@ fn c_parity_aux_fields_blow5_vs_slow5_text() {
     }
 }
 
+// ── ex-zd parity ──────────────────────────────────────────────────────────────
+
+/// Rust reader can read a C-generated ex-zd BLOW5.
+///
+/// slow5tools converts parity_input.slow5 to none+ex-zd BLOW5 in-test.
+/// Rust reads it back and verifies signal values match the source.
+#[test]
+fn c_parity_exzd_c_generated_readable() {
+    let Some(slow5tools) = skip_unless_slow5tools() else {
+        return;
+    };
+
+    let tmp = "/tmp/slow5lib_c_parity_exzd_gen.blow5";
+    let status = Command::new(&slow5tools)
+        .args([
+            "view", "--to", "blow5", "-c", "none", "-s", "ex-zd", "-o", tmp,
+        ])
+        .arg(PARITY_INPUT)
+        .status()
+        .expect("spawn slow5tools view (convert to ex-zd)");
+    assert!(status.success(), "slow5tools convert to ex-zd failed");
+
+    let source = read_parity_input();
+    let mut rust_reader = Slow5Reader::open(tmp).expect("open ex-zd blow5");
+    let from_exzd: Vec<_> = rust_reader
+        .records()
+        .map(|r| r.expect("ex-zd record"))
+        .collect();
+
+    assert_eq!(
+        from_exzd.len(),
+        source.len(),
+        "ex-zd: record count mismatch"
+    );
+    for (i, (got, want)) in from_exzd.iter().zip(source.iter()).enumerate() {
+        assert_eq!(got.read_id, want.read_id, "record {i}: read_id mismatch");
+        assert_eq!(
+            got.raw_signal, want.raw_signal,
+            "record {i}: signal mismatch"
+        );
+    }
+}
+
+/// slow5tools can read a zstd+ex-zd BLOW5 produced by the Rust writer.
+#[test]
+fn c_parity_exzd_rust_writer_readable_by_slow5tools() {
+    let Some(slow5tools) = skip_unless_slow5tools_zstd() else {
+        return;
+    };
+
+    let records = read_parity_input();
+    let tmp = "/tmp/slow5lib_c_parity_exzd_rust.blow5";
+    write_blow5(
+        tmp,
+        &records,
+        RecordCompression::Zstd,
+        SignalCompression::ExZd,
+    );
+
+    let output = Command::new(&slow5tools)
+        .args(["view", "--to", "slow5", tmp])
+        .output()
+        .expect("spawn slow5tools view");
+
+    assert!(
+        output.status.success(),
+        "slow5tools view (ex-zd) failed:\nstderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut lines = stdout
+        .lines()
+        .filter(|l| !l.starts_with('#') && !l.starts_with('@') && !l.is_empty());
+    let data_lines: Vec<&str> = lines.by_ref().collect();
+    assert_eq!(
+        data_lines.len(),
+        records.len(),
+        "ex-zd: wrong data line count from slow5tools"
+    );
+
+    // Also check the signal column values match, not just the line count.
+    for (line, want) in data_lines.iter().zip(records.iter()) {
+        let cols: Vec<&str> = line.split('\t').collect();
+        let read_id = cols[0];
+        let raw_signal_str = cols[cols.len() - 1];
+        let got_signal: Vec<i16> = if raw_signal_str.is_empty() {
+            Vec::new()
+        } else {
+            raw_signal_str
+                .split(',')
+                .map(|s| s.parse().expect("parse signal sample"))
+                .collect()
+        };
+        assert_eq!(read_id, want.read_id, "ex-zd: read_id mismatch");
+        assert_eq!(
+            got_signal, want.raw_signal,
+            "ex-zd: signal mismatch for {read_id}"
+        );
+    }
+}
+
 // ── Smoke test ────────────────────────────────────────────────────────────────
 
 /// slow5tools view on small.blow5 exits 0.

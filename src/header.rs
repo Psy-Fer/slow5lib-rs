@@ -81,11 +81,15 @@ pub enum RecordCompression {
 /// Compression method applied to the raw signal within a record.
 ///
 /// Encoded as a single byte in the BLOW5 binary header prefix (version >= 0.2.0):
-/// 0 = None, 1 = SvbZd.
+/// 0 = None, 1 = SvbZd, 2 = ExZd.
 ///
 /// SvbZd is U32Classic StreamVByte with a 4-byte element-count prefix applied to
 /// zigzag-delta encoded i16 samples. Wire-compatible with the Lemire C streamvbyte
 /// library (not the ONT VBZ/SVB16 format).
+///
+/// ExZd improves on SvbZd with a quantize-trailing-shift pre-pass and a PFOR-style
+/// patched/exception scheme over the zigzag-delta values. Wire-compatible with the
+/// C library's `SLOW5_COMPRESS_EX_ZD`.
 ///
 /// # Examples
 ///
@@ -96,6 +100,7 @@ pub enum RecordCompression {
 /// match comp {
 ///     SignalCompression::None => println!("uncompressed"),
 ///     SignalCompression::SvbZd => println!("SVB-ZD"),
+///     SignalCompression::ExZd => println!("ex-zd"),
 /// }
 /// ```
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -103,6 +108,7 @@ pub enum SignalCompression {
     #[default]
     None,
     SvbZd,
+    ExZd,
 }
 
 impl RecordCompression {
@@ -129,6 +135,7 @@ impl SignalCompression {
         match b {
             0 => Some(Self::None),
             1 => Some(Self::SvbZd),
+            2 => Some(Self::ExZd),
             _ => None,
         }
     }
@@ -137,6 +144,7 @@ impl SignalCompression {
         match self {
             Self::None => 0,
             Self::SvbZd => 1,
+            Self::ExZd => 2,
         }
     }
 }

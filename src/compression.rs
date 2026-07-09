@@ -13,11 +13,13 @@ use crate::header::SignalCompression;
 /// Dispatches on the compression method declared in the file header. For SvbZd,
 /// the format is a 4-byte little-endian element count prefix followed by
 /// U32Classic-encoded zigzag-delta data -- compatible with the Lemire C
-/// streamvbyte library, NOT the ONT VBZ/SVB16 format.
+/// streamvbyte library, NOT the ONT VBZ/SVB16 format. For ExZd, the format is
+/// svb's self-describing ex-zd frame (no separate length prefix needed).
 pub(crate) fn decompress_signal(bytes: &[u8], method: SignalCompression) -> Result<Vec<i16>> {
     match method {
         SignalCompression::None => decompress_signal_none(bytes),
         SignalCompression::SvbZd => decompress_signal_svb_zd(bytes),
+        SignalCompression::ExZd => decompress_signal_ex_zd(bytes),
     }
 }
 
@@ -129,6 +131,37 @@ fn decompress_signal_svb_zd(data: &[u8]) -> Result<Vec<i16>> {
     }
 
     svb::decode_svbzd_fused(&data[4..], n).map_err(|e| SlowError::Decompression(e.to_string()))
+}
+
+/// Decompress slow5 ex-zd signal data.
+///
+/// Wire format: svb's self-describing ex-zd frame -- `version(u8) + nin(u64 le) + q(u8)`
+/// followed by the patched/exception payload. Unlike SvbZd, no separate length prefix
+/// is needed here since the sample count is embedded in the frame itself.
+///
+/// Uses a thread-local [`svb::ExzdDecoder`] to reuse scratch buffers across calls --
+/// BLOW5 files typically hold many thousands of individually-decoded reads, so avoiding
+/// a fresh allocation per call matters.
+fn decompress_signal_ex_zd(data: &[u8]) -> Result<Vec<i16>> {
+    thread_local! {
+        static DECODER: RefCell<svb::ExzdDecoder> = RefCell::new(svb::ExzdDecoder::new());
+    }
+    DECODER.with(|cell| {
+        let mut decoder = cell.borrow_mut();
+        let mut out = Vec::new();
+        decoder
+            .decode_into(data, &mut out)
+            .map_err(|e| SlowError::Decompression(e.to_string()))?;
+        Ok(out)
+    })
+}
+
+/// Compress signal samples using slow5 ex-zd.
+///
+/// Wire format: exactly `svb::encode_exzd`'s self-describing frame -- no separate
+/// length prefix is added here, unlike SvbZd.
+pub(crate) fn compress_signal_ex_zd(samples: &[i16]) -> Result<Vec<u8>> {
+    Ok(svb::encode_exzd(samples))
 }
 
 /// Compress signal samples using slow5 SVB-ZD.

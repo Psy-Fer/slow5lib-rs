@@ -217,6 +217,42 @@ fn roundtrip_zstd_svbzd() {
 }
 
 #[test]
+fn roundtrip_zstd_exzd() {
+    let tmp = "/tmp/slow5lib_roundtrip_zstd_exzd.blow5";
+    let signal: Vec<i16> = READ1_FIRST_10.to_vec();
+    let original = make_test_record(READ1_ID, signal.clone());
+
+    let records = roundtrip_write_read(
+        tmp,
+        std::slice::from_ref(&original),
+        RecordCompression::Zstd,
+        SignalCompression::ExZd,
+    );
+
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].read_id, READ1_ID);
+    assert_eq!(records[0].raw_signal, signal);
+}
+
+#[test]
+fn roundtrip_none_exzd() {
+    let tmp = "/tmp/slow5lib_roundtrip_none_exzd.blow5";
+    let signal: Vec<i16> = READ1_FIRST_10.to_vec();
+    let original = make_test_record(READ1_ID, signal.clone());
+
+    let records = roundtrip_write_read(
+        tmp,
+        std::slice::from_ref(&original),
+        RecordCompression::None,
+        SignalCompression::ExZd,
+    );
+
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].read_id, READ1_ID);
+    assert_eq!(records[0].raw_signal, signal);
+}
+
+#[test]
 fn roundtrip_none_none() {
     let tmp = "/tmp/slow5lib_roundtrip_none.blow5";
     let signal: Vec<i16> = READ1_FIRST_10.to_vec();
@@ -285,6 +321,45 @@ fn roundtrip_zstd_svbzd_full_read() {
 
     // Write it with our Rust writer and read it back
     let header = roundtrip_header(RecordCompression::Zstd, SignalCompression::SvbZd);
+    let mut writer = Slow5Writer::create(tmp, header).expect("create writer");
+    writer.write(&source_record).expect("write record");
+    writer.finish().expect("finish");
+
+    let mut reader = Slow5Reader::open(tmp).expect("open roundtrip file");
+    let roundtripped = reader
+        .records()
+        .next()
+        .expect("one record")
+        .expect("record ok");
+
+    assert_eq!(roundtripped.read_id, source_record.read_id);
+    assert_eq!(
+        roundtripped.raw_signal.len(),
+        source_record.raw_signal.len()
+    );
+    assert_eq!(
+        roundtripped.raw_signal, source_record.raw_signal,
+        "signal mismatch after roundtrip"
+    );
+}
+
+#[test]
+fn roundtrip_zstd_exzd_full_read() {
+    let tmp = "/tmp/slow5lib_roundtrip_full_exzd.blow5";
+
+    // Read the first record from the C-generated file as our source of truth
+    let source_record = {
+        let mut reader =
+            Slow5Reader::open(FIVE_READS_ZSTD).expect("open five_reads.blow5 for source");
+        reader
+            .records()
+            .next()
+            .expect("at least one record")
+            .expect("record ok")
+    };
+
+    // Write it with ExZd signal compression and read it back
+    let header = roundtrip_header(RecordCompression::Zstd, SignalCompression::ExZd);
     let mut writer = Slow5Writer::create(tmp, header).expect("create writer");
     writer.write(&source_record).expect("write record");
     writer.finish().expect("finish");

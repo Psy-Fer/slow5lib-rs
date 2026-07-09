@@ -152,7 +152,7 @@ name = "slow5lib"
 version = "0.1.0"
 dependencies = [
  "flate2",
- "svb",
+ "svb 0.3.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "thiserror",
  "zstd",
 ]
@@ -163,12 +163,21 @@ version = "0.0.0"
 dependencies = [
  "libfuzzer-sys",
  "slow5lib",
- "svb",
+ "svb 0.3.0",
 ]
 
 [[package]]
 name = "svb"
-version = "0.2.0"
+version = "0.3.0"
+dependencies = [
+ "thiserror",
+]
+
+[[package]]
+name = "svb"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fdc9dd7060a81207cfe24c870a474c8eed3bf023138f0e5bd75e390261674c28"
 dependencies = [
  "thiserror",
 ]

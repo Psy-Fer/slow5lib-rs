@@ -387,12 +387,12 @@ pub(crate) fn parse_raw_record(
     let len_raw_signal = read_u64!();
 
     // For uncompressed signal, len_raw_signal is the sample count; each sample is 2 bytes.
-    // For SVB-ZD, len_raw_signal is the byte count of the compressed data.
+    // For SVB-ZD and ex-zd, len_raw_signal is the byte count of the compressed data.
     let signal_byte_count = match signal_compression {
         SignalCompression::None => (len_raw_signal as usize)
             .checked_mul(2)
             .ok_or_else(|| SlowError::InvalidFormat("len_raw_signal overflow".into()))?,
-        SignalCompression::SvbZd => len_raw_signal as usize,
+        SignalCompression::SvbZd | SignalCompression::ExZd => len_raw_signal as usize,
     };
     let signal_bytes = read_bytes!(signal_byte_count).to_vec();
 
