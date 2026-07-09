@@ -32,3 +32,4 @@ tests/data/small.blow5*
 tests/data/reads_*.blow5*
 tests/data/five_reads.slow5.idx
 docs/book/
+EX_ZD_HANDOFF.md
