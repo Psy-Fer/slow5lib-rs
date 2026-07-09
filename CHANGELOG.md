@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-Initial implementation. Not yet published to crates.io.
+## [0.1.0] - 2026-07-09
+
+Initial release.
 
 ### Added
 
@@ -24,9 +26,14 @@ Initial implementation. Not yet published to crates.io.
 - Criterion benchmarks and `src/bin/harness.rs` correctness/performance harness against `slow5tools`.
 - MDBook documentation site, deployed to GitHub Pages.
 
+### Fixed
+
+- `src/aux.rs` renamed to `src/aux_field.rs` (public `slow5lib::aux` module path unchanged, via `#[path]`) -- `AUX` is a reserved Windows device name regardless of extension, so the crate could not be checked out or extracted from a `.crate` tarball on native Windows.
+
 ### Known limitations
 
 - Windows is not covered by CI; the indexed reader relies on Unix `read_at`.
 - Parity testing covers one author-supplied BLOW5 dataset; not yet validated across multiple organisms, platforms, or library preps.
 
-[Unreleased]: https://github.com/Psy-Fer/slow5lib-rs/commits/main
+[Unreleased]: https://github.com/Psy-Fer/slow5lib-rs/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/Psy-Fer/slow5lib-rs/releases/tag/v0.1.0
