@@ -138,6 +138,9 @@ pub mod reader;
 pub mod record;
 pub mod writer;
 
+// `aux` is a reserved device name on Windows (AUX, regardless of extension), so the
+// source file is named `aux_field.rs` on disk; the public module path is unaffected.
+#[path = "aux_field.rs"]
 pub mod aux;
 pub(crate) mod blow5;
 pub(crate) mod compression;
