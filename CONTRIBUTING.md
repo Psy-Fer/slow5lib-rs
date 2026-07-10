@@ -2,7 +2,7 @@
 
 ## Pull requests
 
-Open PRs against the `dev` branch, not `main`. The `dev` branch does not exist yet -- it will be created after the first release is cut.
+Open PRs against the `dev` branch, not `main`.
 
 ## Running tests
 
